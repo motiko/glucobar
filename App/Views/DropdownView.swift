@@ -2,7 +2,7 @@ import Charts
 import GlucoBarCore
 import SwiftUI
 
-/// The left-click dropdown: details line, mini graph, Snooze, Settings… and Quit.
+/// The left-click dropdown: details line with Refresh, mini graph, Snooze, Settings… and Quit.
 struct DropdownView: View {
     @Bindable var model: AppModel
     @Environment(\.openSettings) private var openSettings
@@ -10,7 +10,11 @@ struct DropdownView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            details
+            HStack(alignment: .top) {
+                details
+                Spacer(minLength: 8)
+                refreshButton
+            }
             graph
             if !model.tracker.firing.isEmpty { snooze }
             Divider()
@@ -51,6 +55,25 @@ struct DropdownView: View {
                     .font(.caption).foregroundStyle(.red)
             }
         }
+    }
+
+    /// Top-right, next to the Reading it updates. Shows a spinner while the fetch runs.
+    private var refreshButton: some View {
+        Button { model.refresh() } label: {
+            ZStack {
+                if model.isRefreshing {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .frame(width: 18, height: 18)
+        }
+        .buttonStyle(.borderless)
+        .keyboardShortcut("r")
+        .disabled(model.isRefreshing)
+        .help("Refresh (⌘R)")
+        .accessibilityLabel("Refresh")
     }
 
     private var statusText: String {

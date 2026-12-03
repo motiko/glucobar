@@ -87,13 +87,29 @@ final class AppModel {
 
     /// Recreates the Source (picking up new credentials/settings) and polls now.
     func restartPolling() {
+        source = makeSource()
+        startPollLoop()
+    }
+
+    /// True while a poll started by `refresh()` is in flight.
+    private(set) var isRefreshing = false
+
+    /// Polls now with the current Source (keeping its session), then resumes the normal schedule.
+    func refresh() {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        startPollLoop()
+    }
+
+    private func startPollLoop() {
         pollTask?.cancel()
         consecutiveFailures = 0
-        source = makeSource()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
                 let delay = await self.pollOnce()
+                // A replaced loop may still finish its fetch; only the current one ends the refresh.
+                if !Task.isCancelled { self.isRefreshing = false }
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
