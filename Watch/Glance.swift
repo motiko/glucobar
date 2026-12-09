@@ -35,6 +35,14 @@ struct Glance {
         return minutes == 0 ? "now" : "\(minutes) min ago"
     }
 
+    /// "now", "4m", "2h": for tight complications.
+    var shortAge: String {
+        guard let reading else { return "" }
+        let minutes = max(0, Int(now.timeIntervalSince(reading.timestamp) / 60))
+        if minutes == 0 { return "now" }
+        return minutes < 60 ? "\(minutes)m" : "\(minutes / 60)h"
+    }
+
     var color: Color {
         if stale { return .secondary }
         switch range {

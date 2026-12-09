@@ -31,15 +31,16 @@ struct Provider: TimelineProvider {
         completion(context.isPreview && StateStore.load() == nil ? placeholder(in: context) : Entry(date: .now, state: StateStore.load()))
     }
 
-    /// An entry every 5 minutes for an hour after the Reading, so the age and Stale show
-    /// without new data; after that the last entry stays until the app reloads the timeline.
+    /// An entry every minute for the first hour after the Reading, then every 10 minutes up to
+    /// 6 hours, so the age and Stale show without new data. A push reloads the timeline.
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
         let state = StateStore.load()
         let now = Date()
         var entries = [Entry(date: now, state: state)]
         if let reading = state?.latest {
             let staleAt = reading.timestamp.addingTimeInterval(TimeInterval(state!.staleAfterMinutes * 60) + 1)
-            var dates = stride(from: 5, through: 60, by: 5).map { reading.timestamp.addingTimeInterval(TimeInterval($0 * 60)) }
+            let minutes = Array(1...60) + Array(stride(from: 70, through: 360, by: 10))
+            var dates = minutes.map { reading.timestamp.addingTimeInterval(TimeInterval($0 * 60)) }
             dates.append(staleAt)
             entries += dates.filter { $0 > now }.sorted().map { Entry(date: $0, state: state) }
         }
@@ -58,7 +59,7 @@ struct ComplicationView: View {
             case .accessoryCircular: circular(glance)
             case .accessoryRectangular: rectangular(glance)
             case .accessoryCorner: corner(glance)
-            default: Text([glance.value, glance.arrow, glance.shortLabel ?? ""].filter { !$0.isEmpty }.joined(separator: " "))
+            default: Text([glance.value, glance.arrow, glance.shortLabel ?? "", glance.shortAge].filter { !$0.isEmpty }.joined(separator: " "))
             }
         } else {
             Text("--").widgetAccentable()
@@ -72,7 +73,9 @@ struct ComplicationView: View {
                 .minimumScaleFactor(0.6)
                 .strikethrough(glance.stale)
                 .foregroundStyle(glance.color)
-            Text(glance.shortLabel ?? glance.arrow).font(.system(size: 11, weight: .semibold))
+            Text([glance.shortLabel ?? glance.arrow, glance.shortAge].filter { !$0.isEmpty }.joined(separator: " "))
+                .font(.system(size: 11, weight: .semibold))
+                .minimumScaleFactor(0.7)
         }
         .widgetAccentable()
     }
@@ -101,6 +104,6 @@ struct ComplicationView: View {
             .strikethrough(glance.stale)
             .foregroundStyle(glance.color)
             .widgetCurvesContent()
-            .widgetLabel { Text("\(glance.shortLabel ?? glance.arrow) \(glance.age)") }
+            .widgetLabel { Text("\(glance.shortLabel ?? glance.arrow) \(glance.shortAge)") }
     }
 }
