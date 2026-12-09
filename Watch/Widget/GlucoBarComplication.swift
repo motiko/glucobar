@@ -3,7 +3,8 @@ import SwiftUI
 import WidgetKit
 
 /// Watch face complications with the latest Reading. The Watch app reloads them whenever a push
-/// or the iPhone brings new state; the timeline only ages that state (minutes ago, Stale).
+/// or the iPhone brings new state, and with the Relay's public address they also fetch it
+/// themselves each time WidgetKit asks for a timeline.
 @main
 struct GlucoBarComplication: Widget {
     var body: some WidgetConfiguration {
@@ -31,21 +32,44 @@ struct Provider: TimelineProvider {
         completion(context.isPreview && StateStore.load() == nil ? placeholder(in: context) : Entry(date: .now, state: StateStore.load()))
     }
 
-    /// An entry every minute for the first hour after the Reading, then every 10 minutes up to
-    /// 6 hours, so the age and Stale show without new data. A push reloads the timeline.
+    /// Fetches from the Relay first when the Watch has its public address, so the complication
+    /// doesn't depend only on background pushes reaching the app. Then an entry every minute for
+    /// the first hour after the Reading (every 10 minutes up to 6 hours) so the age and Stale
+    /// show, and asks WidgetKit to come back in 15 minutes; watchOS decides when it really does.
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        let done = UncheckedCompletion(completion: completion)
+        Task {
+            await Self.fetchFromRelay()
+            done.completion(Self.timeline(now: Date()))
+        }
+    }
+
+    private static func fetchFromRelay() async {
+        guard let access = WatchKeychain.relayAccess, let url = URL(string: access.url) else { return }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForResource = 15
+        let client = RelayClient(baseURL: url, token: access.token, session: URLSession(configuration: config))
+        if let state = try? await client.state() { StateStore.save(state) }
+    }
+
+    private static func timeline(now: Date) -> Timeline<Entry> {
         let state = StateStore.load()
-        let now = Date()
         var entries = [Entry(date: now, state: state)]
-        if let reading = state?.latest {
-            let staleAt = reading.timestamp.addingTimeInterval(TimeInterval(state!.staleAfterMinutes * 60) + 1)
+        if let state, let reading = state.latest {
+            let staleAt = reading.timestamp.addingTimeInterval(TimeInterval(state.staleAfterMinutes * 60) + 1)
             let minutes = Array(1...60) + Array(stride(from: 70, through: 360, by: 10))
             var dates = minutes.map { reading.timestamp.addingTimeInterval(TimeInterval($0 * 60)) }
             dates.append(staleAt)
             entries += dates.filter { $0 > now }.sorted().map { Entry(date: $0, state: state) }
         }
-        completion(Timeline(entries: entries, policy: .never))
+        return Timeline(entries: entries, policy: .after(now.addingTimeInterval(15 * 60)))
     }
+}
+
+/// WidgetKit's completion handler, carried into the fetch Task.
+private struct UncheckedCompletion: @unchecked Sendable {
+    let completion: (Timeline<Entry>) -> Void
 }
 
 struct ComplicationView: View {

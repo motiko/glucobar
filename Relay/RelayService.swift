@@ -273,6 +273,7 @@ actor RelayService {
                 // Priority 5 is required for background pushes; a newer one replaces an undelivered one.
                 try await apns.send(payload, to: device, pushType: "background", priority: 5,
                                     collapseId: "state", expiration: now.addingTimeInterval(30 * 60))
+                log.notice("Watch state push sent")
             } catch APNsClient.Failure.unregistered(let reason) {
                 log.notice("Forgetting device \(device.name ?? "?", privacy: .public): \(reason, privacy: .public)")
                 devices.remove(device)
@@ -322,6 +323,7 @@ actor RelayService {
         guard let payload = try? LiveActivityPush.payload(event, glance: glance, now: now) else { return }
         do {
             try await apns.send(payload, to: device, pushType: "liveactivity", priority: priority)
+            log.notice("Live Activity \(event.rawValue, privacy: .public) sent (priority \(priority, privacy: .public))")
         } catch APNsClient.Failure.unregistered(let reason) {
             log.notice("Forgetting Live Activity token: \(reason, privacy: .public)")
             forget(device)
@@ -339,6 +341,10 @@ actor RelayService {
 
     private func handle(_ request: HTTPServer.Request) async -> HTTPServer.Response {
         if request.method == "GET" && request.path == "/health" { return .status(200, "ok\n") }
+        // Who asks and how: Funnel marks the requests it forwards from the internet.
+        let via = request.headers["tailscale-funnel-request"] != nil ? "funnel" : "tailnet"
+        let agent = String((request.headers["user-agent"] ?? "?").prefix(60))
+        log.notice("\(request.method, privacy: .public) \(request.path, privacy: .public) via \(via, privacy: .public) from \(agent, privacy: .public)")
         guard let token, Self.constantTimeEqual(request.headers["authorization"] ?? "", "Bearer \(token)") else {
             return .status(401)
         }

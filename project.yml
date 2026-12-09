@@ -171,6 +171,7 @@ targets:
       - path: Watch/WatchMessage.swift
       - path: Watch/StateStore.swift
       - path: Watch/Glance.swift
+      - path: Watch/WatchKeychain.swift
       - path: App/AppIcon.icon
         type: file
         buildPhase: resources
@@ -207,6 +208,8 @@ targets:
           - "*.entitlements"
       - path: Watch/StateStore.swift
       - path: Watch/Glance.swift
+      - path: Watch/WatchKeychain.swift
+      - path: Watch/WatchMessage.swift
     dependencies:
       - package: GlucoBarCore
     info:

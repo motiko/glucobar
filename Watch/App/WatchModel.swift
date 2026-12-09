@@ -42,6 +42,10 @@ final class WatchModel {
     }
 
     func refresh() async {
+        // The complications may have fetched something newer meanwhile.
+        if let stored = StateStore.load(), (stored.lastPoll ?? .distantPast) > (state?.lastPoll ?? .distantPast) {
+            state = stored
+        }
         if let client = relayClient() {
             do {
                 apply(try await client.state())
