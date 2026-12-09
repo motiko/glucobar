@@ -67,8 +67,9 @@ trap '[[ $COMMITTED == 1 ]] || git checkout -q -- project.yml App/Info.plist' EX
 
 step "Version $VERSION"
 BUILD_NUMBER=$(( $(git rev-list --count HEAD) + 1 ))
-sed -i '' -E "s/(CFBundleShortVersionString: )\"[^\"]*\"/\1\"$VERSION\"/" project.yml
-sed -i '' -E "s/(CFBundleVersion: )\"[^\"]*\"/\1\"$BUILD_NUMBER\"/" project.yml
+# Only the Mac app's target (the Relay and iPhone app have their own versions).
+sed -i '' -E "/^  GlucoBar:$/,/^  [A-Za-z]+:$/ s/(CFBundleShortVersionString: )\"[^\"]*\"/\1\"$VERSION\"/" project.yml
+sed -i '' -E "/^  GlucoBar:$/,/^  [A-Za-z]+:$/ s/(CFBundleVersion: )\"[^\"]*\"/\1\"$BUILD_NUMBER\"/" project.yml
 xcodegen generate --quiet
 
 step "Tests"
