@@ -5,8 +5,9 @@ import WatchConnectivity
 import WidgetKit
 import os
 
-/// The Watch app's state. It can't reach the Relay itself (no Tailscale on watchOS): the Relay
-/// pushes its state here, and Snooze and refresh go through the iPhone app.
+/// The Watch app's state. The Relay pushes its state here. With a public Relay URL (handed over
+/// by the iPhone) the Watch also asks the Relay itself; otherwise Snooze and refresh go
+/// through the iPhone app (no Tailscale on watchOS).
 @MainActor @Observable
 final class WatchModel {
     static let shared = WatchModel()
@@ -34,27 +35,45 @@ final class WatchModel {
 
     // MARK: Through the iPhone
 
-    /// Asks the iPhone for fresh state when it's reachable. Best effort: the Relay's pushes are
-    /// the main path, so a failure is only logged and the last state stays.
+    /// Fetches fresh state from the Relay directly, or through the iPhone when that fails.
+    /// Best effort: the Relay's pushes are the main path, so a failure is only logged.
     func requestRefresh() {
-        guard session.isReachable else { return }
-        Task {
+        Task { await refresh() }
+    }
+
+    func refresh() async {
+        if let client = relayClient() {
             do {
-                let reply = try await session.send(UncheckedReply(value: [:]))
-                if let state = WatchMessage.state(from: reply) { apply(state) }
+                apply(try await client.state())
+                return
             } catch {
-                log.notice("Refresh through the iPhone failed: \(error.localizedDescription, privacy: .public)")
+                log.notice("Relay refresh failed: \(error.localizedDescription, privacy: .public)")
             }
+        }
+        guard session.isReachable else { return }
+        do {
+            let reply = try await session.send(UncheckedReply(value: [:]))
+            if let state = WatchMessage.state(from: reply) { apply(state) }
+        } catch {
+            log.notice("Refresh through the iPhone failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     func snooze(minutes: Int) async {
+        isBusy = true
+        defer { isBusy = false }
+        if let client = relayClient() {
+            do {
+                apply(try await client.snooze(minutes: minutes))
+                return
+            } catch {
+                log.notice("Relay Snooze failed, trying the iPhone: \(error.localizedDescription, privacy: .public)")
+            }
+        }
         guard session.isReachable else {
             error = Self.notReachable
             return
         }
-        isBusy = true
-        defer { isBusy = false }
         do {
             let reply = try await session.send(UncheckedReply(value: [WatchMessage.snooze: minutes]))
             if let state = WatchMessage.state(from: reply) {
@@ -69,7 +88,14 @@ final class WatchModel {
         }
     }
 
-    private static let notReachable = "Snooze needs the iPhone nearby. Try again, or Snooze on the iPhone."
+    // MARK: The Relay, directly
+
+    private func relayClient() -> RelayClient? {
+        guard let access = WatchKeychain.relayAccess, let url = URL(string: access.url) else { return nil }
+        return RelayClient(baseURL: url, token: access.token)
+    }
+
+    private static let notReachable = "Can't reach the Relay or the iPhone. Try again, or Snooze on the iPhone."
 
     // MARK: Push registration
 
@@ -101,6 +127,8 @@ final class WatchModel {
 
     fileprivate func received(context: [String: Any]) {
         if let state = WatchMessage.state(from: context) { apply(state) }
+        let access = WatchMessage.relayAccess(from: context)
+        if access != WatchKeychain.relayAccess { WatchKeychain.relayAccess = access }
     }
 }
 

@@ -9,6 +9,7 @@ import FoundationNetworking
 ///   GET  /state     → RelayState
 ///   POST /snooze    SnoozeRequest → RelayState
 ///   POST /devices   DeviceRegistration → 204
+///   POST /devices/remove  DeviceRemoval → 204
 ///   POST /test-push sends a test Push Action to every Device → 204
 public enum RelayAPI {
     public static let defaultPort = 8787
@@ -84,8 +85,10 @@ public struct SnoozeRequest: Codable, Sendable, Equatable {
 public struct DeviceRegistration: Codable, Sendable, Equatable, Hashable {
     public enum Environment: String, Codable, Sendable { case sandbox, production }
     /// The iPhone gets Alert notifications; the Watch gets the Relay's state as background
-    /// pushes (Alert notifications reach it mirrored from the iPhone).
-    public enum Kind: String, Codable, Sendable { case phone, watch }
+    /// pushes (Alert notifications reach it mirrored from the iPhone). The Live Activity kinds
+    /// are ActivityKit tokens of the iPhone app: one to start a Live Activity, one to update
+    /// the running one.
+    public enum Kind: String, Codable, Sendable { case phone, watch, liveActivityStart, liveActivity }
     /// The APNs device token, hex.
     public var token: String
     public var environment: Environment
@@ -109,8 +112,18 @@ public struct DeviceRegistration: Codable, Sendable, Equatable, Hashable {
 
     /// The APNs topic for this Device, given the iPhone app's topic.
     public func apnsTopic(phoneTopic: String) -> String {
-        kind == .watch ? phoneTopic + WatchPush.topicSuffix : phoneTopic
+        switch kind {
+        case .phone: phoneTopic
+        case .watch: phoneTopic + WatchPush.topicSuffix
+        case .liveActivityStart, .liveActivity: phoneTopic + LiveActivityPush.topicSuffix
+        }
     }
+}
+
+/// Asks the Relay to forget a token (e.g. the Live Activity was turned off).
+public struct DeviceRemoval: Codable, Sendable, Equatable {
+    public var token: String
+    public init(token: String) { self.token = token }
 }
 
 /// The Relay's state sent to the Watch app as a background push.
@@ -209,6 +222,10 @@ public struct RelayClient: Sendable {
 
     public func register(_ device: DeviceRegistration) async throws {
         let _: Empty = try await send("POST", "devices", body: device)
+    }
+
+    public func remove(token: String) async throws {
+        let _: Empty = try await send("POST", "devices/remove", body: DeviceRemoval(token: token))
     }
 
     private struct Empty: Decodable {}

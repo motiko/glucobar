@@ -25,6 +25,29 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
         if CommandLine.arguments.contains("-demo") { return showDemo() }
         WatchModel.shared.activate()
         WKApplication.shared().registerForRemoteNotifications()
+        Self.scheduleRefresh()
+    }
+
+    /// Background refreshes fetch from the Relay directly when it has a public URL; watchOS
+    /// runs them about every 15 minutes at best (more often with a complication on the face).
+    static func scheduleRefresh() {
+        WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: Date().addingTimeInterval(15 * 60),
+                                                         userInfo: nil) { _ in }
+    }
+
+    func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
+        for task in backgroundTasks {
+            guard let refresh = task as? WKApplicationRefreshBackgroundTask else {
+                task.setTaskCompletedWithSnapshot(false)
+                continue
+            }
+            let done = UncheckedTask(task: refresh)
+            Task { @MainActor in
+                await WatchModel.shared.refresh()
+                Self.scheduleRefresh()
+                done.task.setTaskCompletedWithSnapshot(false)
+            }
+        }
     }
 
     /// `-demo`: fake Readings shaped like a Relay push, without an iPhone or Relay.
@@ -56,4 +79,9 @@ final class WatchAppDelegate: NSObject, WKApplicationDelegate {
         }
         return await MainActor.run { WatchModel.shared.apply(state) } ? .newData : .noData
     }
+}
+
+/// Carries a background task to the main actor; WatchKit accepts completion from any thread.
+private struct UncheckedTask: @unchecked Sendable {
+    let task: WKApplicationRefreshBackgroundTask
 }

@@ -12,6 +12,19 @@ enum WatchMessage {
     /// Watch → iPhone (user info): the Watch's push registration, JSON.
     static let registration = "registration"
 
+    /// iPhone → Watch (application context): RelayAccess JSON, while the Relay has a public URL.
+    static let relay = "relay"
+
+    /// How the Watch reaches the Relay without the tailnet.
+    struct RelayAccess: Codable, Equatable, Sendable {
+        var url: String
+        var token: String
+    }
+
+    static func relayAccess(from info: [String: Any]) -> RelayAccess? {
+        (info[relay] as? Data).flatMap { try? JSONDecoder().decode(RelayAccess.self, from: $0) }
+    }
+
     static func registration(from info: [String: Any]) -> DeviceRegistration? {
         (info[registration] as? Data).flatMap { try? RelayAPI.decoder.decode(DeviceRegistration.self, from: $0) }
     }

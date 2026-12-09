@@ -83,7 +83,7 @@ final class PhoneModel {
 
     private func client() throws -> RelayClient {
         // The Relay publishes its address in iCloud Keychain too, which often syncs before iCloud Drive.
-        let address = config?.relay?.url ?? (try? secrets.secret(named: RelayConfig.urlSecret)) ?? nil
+        let address = config?.relay?.preferredURL ?? (try? secrets.secret(named: RelayConfig.urlSecret)) ?? nil
         guard let address, let url = URL(string: address) else {
             throw RelaySetupError("No Relay in the settings yet." + (configError.map { " \($0)" } ?? ""))
         }
@@ -109,9 +109,11 @@ final class PhoneModel {
             state = fresh
             relayError = nil
             lastFetch = Date()
-            WatchBridge.shared.send(fresh)
+            WatchBridge.shared.send(fresh, relay: watchRelayAccess)
+            await LiveActivityManager.shared.show(fresh, appActive: UIApplication.shared.applicationState == .active)
             await registerIfNeeded()
             await registerWatchIfNeeded()
+            await registerPendingTokens()
         } catch {
             relayError = Self.describe(error)
         }
@@ -122,7 +124,8 @@ final class PhoneModel {
             let fresh = try await client().snooze(minutes: minutes)
             state = fresh
             relayError = nil
-            WatchBridge.shared.send(fresh)
+            WatchBridge.shared.send(fresh, relay: watchRelayAccess)
+            await LiveActivityManager.shared.show(fresh, appActive: false)
         } catch {
             relayError = "Snooze failed: " + Self.describe(error)
         }
@@ -194,6 +197,55 @@ final class PhoneModel {
             log.notice("Registered the Watch for state pushes")
         } catch {
             log.error("Watch registration failed: \(Self.describe(error), privacy: .public)")
+        }
+    }
+
+    /// The Relay's public URL and token for the Watch, which can't use the tailnet; nil
+    /// while the Relay has no public URL.
+    var watchRelayAccess: WatchMessage.RelayAccess? {
+        guard let relay = config?.relay, let url = relay.publicURL,
+              let token = (try? secrets.secret(named: relay.tokenSecret)) ?? nil else { return nil }
+        return WatchMessage.RelayAccess(url: url, token: token)
+    }
+
+    // MARK: Live Activity tokens
+
+    /// Tokens waiting for the Relay, by token; kept until it has them.
+    private var pendingTokens: [String: DeviceRegistration] = [:]
+    private var tokensByKind: [DeviceRegistration.Kind: Set<String>] = [:]
+
+    func register(token: String, kind: DeviceRegistration.Kind) async {
+        #if DEBUG
+        let environment = DeviceRegistration.Environment.sandbox
+        #else
+        let environment = DeviceRegistration.Environment.production
+        #endif
+        pendingTokens[token] = DeviceRegistration(token: token, environment: environment,
+                                                  name: UIDevice.current.name, kind: kind)
+        tokensByKind[kind, default: []].insert(token)
+        await registerPendingTokens()
+    }
+
+    private func registerPendingTokens() async {
+        for (token, registration) in pendingTokens {
+            do {
+                try await client().register(registration)
+                pendingTokens[token] = nil
+                log.notice("Registered \(registration.kind.rawValue, privacy: .public) token")
+            } catch {
+                log.error("Token registration failed: \(Self.describe(error), privacy: .public)")
+                return
+            }
+        }
+    }
+
+    func removeTokens(kinds: [DeviceRegistration.Kind]) async {
+        for kind in kinds {
+            for token in tokensByKind[kind] ?? [] {
+                pendingTokens[token] = nil
+                try? await client().remove(token: token)
+            }
+            tokensByKind[kind] = nil
         }
     }
 

@@ -8,6 +8,7 @@ struct GlanceView: View {
     let model: PhoneModel
     @State private var showSettings = false
     @State private var chartHours = 12
+    @State private var liveActivity = LiveActivityManager.shared.isEnabled
 
     var body: some View {
         NavigationStack {
@@ -163,8 +164,12 @@ struct GlanceView: View {
             if let last = model.lastFetch {
                 LabeledContent("Updated", value: last.formatted(date: .omitted, time: .shortened))
             }
+            Toggle("Live Activity", isOn: Binding(get: { liveActivity }, set: {
+                liveActivity = $0
+                LiveActivityManager.shared.isEnabled = $0
+            }))
         } footer: {
-            Text("Not a medical device. Readings come from LibreLinkUp through your Relay; keep your CGM app as your primary alarm.")
+            Text("Live Activity: your Reading on the lock screen, in the Dynamic Island and in the Watch's Smart Stack, kept current by the Relay. Not a medical device. Readings come from LibreLinkUp through your Relay; keep your CGM app as your primary alarm.")
         }
     }
 }

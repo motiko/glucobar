@@ -25,6 +25,11 @@ actor RelayService {
     private var consecutiveFailures = 0
     /// The last state push to Watches: when, for which Reading, and what it showed at a glance.
     private var lastWatchPush: (at: Date, reading: Date?, glance: String)?
+    /// Live Activity: when each update token arrived (≈ when its activity started), the last
+    /// update sent, and the last push-to-start (so a start that doesn't take isn't repeated often).
+    private var liveActivitySince: [String: Date] = [:]
+    private var lastLiveUpdate: (at: Date, highAt: Date, reading: Date?, glance: String)?
+    private var lastLiveStart: Date?
 
     /// After start, give the Source this long before Signal Loss may fire.
     private let startGrace: TimeInterval = 120
@@ -44,17 +49,20 @@ actor RelayService {
     private struct Stored: Codable {
         var devices: [DeviceRegistration]
         var readings: [Reading]
+        var liveActivitySince: [String: Date]?
     }
 
     private func loadStore() {
         guard let data = try? Data(contentsOf: Self.storeURL),
               let stored = try? RelayAPI.decoder.decode(Stored.self, from: data) else { return }
         devices = Set(stored.devices)
+        liveActivitySince = stored.liveActivitySince ?? [:]
         state.merge(stored.readings, now: Date())
     }
 
     private func saveStore() {
-        let stored = Stored(devices: devices.sorted { $0.token < $1.token }, readings: state.readings)
+        let stored = Stored(devices: devices.sorted { $0.token < $1.token }, readings: state.readings,
+                            liveActivitySince: liveActivitySince)
         do {
             try FileManager.default.createDirectory(at: Self.storeURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             try RelayAPI.encoder.encode(stored).write(to: Self.storeURL, options: .atomic)
@@ -187,6 +195,7 @@ actor RelayService {
         state.staleAfterMinutes = config.display.staleAfterMinutes
         await evaluateAlerts(now: Date())
         await pushToWatches(now: Date())
+        await pushLiveActivity(now: Date())
         saveStore()
         return delay
     }
@@ -273,11 +282,66 @@ actor RelayService {
         }
     }
 
+    // MARK: Live Activity
+
+    /// Keeps the iPhone's Live Activity current: updates the running one for each new Reading
+    /// (high priority when what it shows at a glance changed or every few minutes, low otherwise),
+    /// and starts a fresh one by push-to-start when there is none or it nears iOS' 8-hour limit.
+    private func pushLiveActivity(now: Date, force: Bool = false) async {
+        guard await apns.isConfigured, let glance = LiveGlance(state) else { return }
+        let running = devices.filter { $0.kind == .liveActivity }
+        let starters = devices.filter { $0.kind == .liveActivityStart }
+        let fresh = running.filter { now.timeIntervalSince(liveActivitySince[$0.token] ?? now) < LiveActivityPush.maxAge }
+
+        if fresh.isEmpty, !starters.isEmpty {
+            // Each start makes a new Live Activity; if its token never arrives, don't pile them up.
+            guard force || lastLiveStart.map({ now.timeIntervalSince($0) >= 2 * 3600 }) ?? true else { return }
+            lastLiveStart = now
+            for old in running { await sendLive(.end, glance, to: old, priority: 10, now: now); forget(old) }
+            for starter in starters { await sendLive(.start, glance, to: starter, priority: 10, now: now) }
+            log.notice("Live Activity start sent")
+            return
+        }
+        guard !fresh.isEmpty else { return }
+        let key = WatchPush.glanceKey(state, now: now)
+        let reading = state.latest?.timestamp
+        var high = force
+        if let last = lastLiveUpdate {
+            let glanceChanged = key != last.glance
+            guard force || glanceChanged || reading != last.reading else { return }
+            high = high || glanceChanged || now.timeIntervalSince(last.highAt) >= LiveActivityPush.highPriorityInterval
+        } else {
+            high = true
+        }
+        lastLiveUpdate = (now, high ? now : lastLiveUpdate?.highAt ?? now, reading, key)
+        for device in fresh { await sendLive(.update, glance, to: device, priority: high ? 10 : 5, now: now) }
+    }
+
+    private func sendLive(_ event: LiveActivityPush.Event, _ glance: LiveGlance, to device: DeviceRegistration,
+                          priority: Int, now: Date) async {
+        guard let payload = try? LiveActivityPush.payload(event, glance: glance, now: now) else { return }
+        do {
+            try await apns.send(payload, to: device, pushType: "liveactivity", priority: priority)
+        } catch APNsClient.Failure.unregistered(let reason) {
+            log.notice("Forgetting Live Activity token: \(reason, privacy: .public)")
+            forget(device)
+        } catch {
+            log.error("Live Activity \(event.rawValue, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    private func forget(_ device: DeviceRegistration) {
+        devices.remove(device)
+        liveActivitySince[device.token] = nil
+    }
+
     // MARK: HTTP API
 
     private func handle(_ request: HTTPServer.Request) async -> HTTPServer.Response {
         if request.method == "GET" && request.path == "/health" { return .status(200, "ok\n") }
-        guard let token, request.headers["authorization"] == "Bearer \(token)" else { return .status(401) }
+        guard let token, Self.constantTimeEqual(request.headers["authorization"] ?? "", "Bearer \(token)") else {
+            return .status(401)
+        }
         switch (request.method, request.path) {
         case ("GET", "/state"):
             publishAlertState(now: Date())
@@ -289,6 +353,7 @@ actor RelayService {
             publishAlertState(now: Date())
             log.notice("Snoozed \(body.minutes, privacy: .public) min: \(self.tracker.firing.map(\.rawValue).joined(separator: ","), privacy: .public)")
             await pushToWatches(now: Date())
+            await pushLiveActivity(now: Date(), force: true)
             return encode(state)
         case ("POST", "/test-push"):
             // Sends a test Push Action (marked "(test)") to every registered Device.
@@ -300,14 +365,32 @@ actor RelayService {
             guard let device = try? RelayAPI.decoder.decode(DeviceRegistration.self, from: request.body),
                   device.token.count >= 32, device.token.allSatisfy(\.isHexDigit) else { return .status(400) }
             devices = devices.filter { $0.token != device.token }
+            if device.kind == .liveActivity {
+                // One running Live Activity per iPhone: a new one replaces the old.
+                for old in devices where old.kind == .liveActivity && old.name == device.name { forget(old) }
+                liveActivitySince[device.token] = Date()
+            }
             devices.insert(device)
             saveStore()
             log.notice("Device registered: \(device.name ?? "?", privacy: .public) (\(device.kind.rawValue, privacy: .public), \(device.environment.rawValue, privacy: .public))")
             if device.kind == .watch { await pushToWatches(now: Date(), force: true) }
+            if device.kind == .liveActivity { lastLiveStart = nil; await pushLiveActivity(now: Date(), force: true) }
+            return .status(204)
+        case ("POST", "/devices/remove"):
+            guard let removal = try? RelayAPI.decoder.decode(DeviceRemoval.self, from: request.body) else { return .status(400) }
+            for device in devices where device.token == removal.token { forget(device) }
+            saveStore()
             return .status(204)
         default:
             return .status(404)
         }
+    }
+
+    /// Compares without leaking how much matched through timing (the Relay may be public).
+    static func constantTimeEqual(_ a: String, _ b: String) -> Bool {
+        let x = Array(a.utf8), y = Array(b.utf8)
+        guard x.count == y.count else { return false }
+        return zip(x, y).reduce(UInt8(0)) { $0 | ($1.0 ^ $1.1) } == 0
     }
 
     private func encode<T: Encodable>(_ value: T) -> HTTPServer.Response {

@@ -17,13 +17,16 @@ final class WatchBridge: NSObject, WCSessionDelegate, @unchecked Sendable {
         WCSession.default.activate()
     }
 
-    /// Hands the latest state to the Watch; it keeps only the most recent one.
-    func send(_ state: RelayState) {
+    /// Hands the latest state, and the Relay's public address when it has one, to the Watch;
+    /// it keeps only the most recent context.
+    func send(_ state: RelayState, relay: WatchMessage.RelayAccess?) {
         let session = WCSession.default
         guard WCSession.isSupported(), session.activationState == .activated, session.isPaired,
               session.isWatchAppInstalled,
               let data = try? RelayAPI.encoder.encode(state.compacted()) else { return }
-        do { try session.updateApplicationContext([WatchMessage.state: data]) } catch {
+        var context: [String: Any] = [WatchMessage.state: data]
+        if let relay, let access = try? JSONEncoder().encode(relay) { context[WatchMessage.relay] = access }
+        do { try session.updateApplicationContext(context) } catch {
             log.error("Watch context update failed: \(error.localizedDescription, privacy: .public)")
         }
     }

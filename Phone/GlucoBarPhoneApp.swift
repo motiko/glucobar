@@ -26,6 +26,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
         WatchBridge.shared.activate()
+        MainActor.assumeIsolated { LiveActivityManager.shared.observe() }
+        if CommandLine.arguments.contains("-demo") {
+            // Fake Readings shaped like the Relay's, to see the Live Activity without a Relay.
+            Task { @MainActor in
+                guard let snap = try? await DemoGlucoseSource().fetch() else { return }
+                var state = RelayState(lastPoll: Date())
+                state.merge(snap.readings, now: Date())
+                state.delta = Delta.compute(Array(state.readings.suffix(12)))
+                await LiveActivityManager.shared.show(state, appActive: true)
+            }
+            return true
+        }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
         let actions = Self.snoozeMinutes.map {

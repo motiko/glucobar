@@ -431,3 +431,42 @@ private func reading(_ mg: Double, minutesAgo: Double = 0, trend: Trend? = .flat
         #expect(WatchPush.glanceKey(s, now: t0) != inRange)
     }
 }
+
+@Suite struct LiveActivityPushTests {
+    @Test func contentStateRoundTripsThroughActivityKitsDecoder() throws {
+        let state = RelayState(readings: [reading(200)], delta: Glucose(mgPerDL: 4),
+                               firing: [.high, .low], snoozedUntil: [.low: t0.addingTimeInterval(600)])
+        let glance = try #require(LiveGlance(state))
+        #expect(glance.range == .high)
+        #expect(glance.alerting == [.high])
+        let data = try LiveActivityPush.payload(.update, glance: glance, now: t0)
+        let aps = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["aps"] as? [String: Any])
+        #expect(aps["event"] as? String == "update")
+        #expect(aps["stale-date"] as? Int == Int(t0.timeIntervalSince1970) + 15 * 60)
+        let content = try JSONSerialization.data(withJSONObject: try #require(aps["content-state"]))
+        #expect(try JSONDecoder().decode(LiveGlance.self, from: content) == glance)
+    }
+
+    @Test func startCarriesAttributesAndAlert() throws {
+        let glance = try #require(LiveGlance(RelayState(readings: [reading(100)])))
+        let data = try LiveActivityPush.payload(.start, glance: glance, now: t0)
+        let aps = try #require((try JSONSerialization.jsonObject(with: data) as? [String: Any])?["aps"] as? [String: Any])
+        #expect(aps["attributes-type"] as? String == LiveActivityPush.attributesType)
+        #expect(aps["alert"] != nil)
+        #expect(data.count < 4096)
+    }
+
+    @Test func topics() {
+        let d = DeviceRegistration(token: "ab", environment: .sandbox, kind: .liveActivity)
+        #expect(d.apnsTopic(phoneTopic: "dev.moti.glucobar") == "dev.moti.glucobar.push-type.liveactivity")
+    }
+
+    @Test func publicURLIsPreferred() throws {
+        var relay = RelayConfig(url: "http://peold:8787")
+        #expect(relay.preferredURL == "http://peold:8787")
+        relay.publicURL = "https://peold.example.ts.net"
+        #expect(relay.preferredURL == "https://peold.example.ts.net")
+        let back = try JSONDecoder().decode(RelayConfig.self, from: JSONEncoder().encode(relay))
+        #expect(back.publicURL == relay.publicURL)
+    }
+}

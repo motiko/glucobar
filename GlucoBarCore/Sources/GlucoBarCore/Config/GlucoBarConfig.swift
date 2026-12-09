@@ -148,6 +148,9 @@ public struct LibreLinkUpSettings: Codable, Sendable, Equatable {
 public struct RelayConfig: Codable, Sendable, Equatable {
     /// Base URL on the tailnet, e.g. "http://peold:8787".
     public var url: String
+    /// HTTPS URL that reaches the Relay without Tailscale (Tailscale Funnel), e.g.
+    /// "https://peold.example.ts.net". Devices prefer it; nil keeps the Relay tailnet-only.
+    public var publicURL: String?
     /// SecretStore name of the bearer token every Relay request carries.
     public var tokenSecret = "relay.token"
     /// APNs auth key id (Apple Developer → Keys); the .p8 itself is the secret `apnsKeySecret`.
@@ -159,6 +162,9 @@ public struct RelayConfig: Codable, Sendable, Equatable {
 
     public init(url: String) { self.url = url }
 
+    /// Where Devices send requests: the public URL when there is one.
+    public var preferredURL: String { publicURL ?? url }
+
     /// SecretStore name under which the Relay publishes `url`, for Devices whose copy of
     /// config.json hasn't synced yet.
     public static let urlSecret = "relay.url"
@@ -167,6 +173,7 @@ public struct RelayConfig: Codable, Sendable, Equatable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = RelayConfig(url: "")
         url = try c.decode(String.self, forKey: .url)
+        publicURL = try c.decodeIfPresent(String.self, forKey: .publicURL)
         tokenSecret = try c.decodeIfPresent(String.self, forKey: .tokenSecret) ?? d.tokenSecret
         apnsKeyId = try c.decodeIfPresent(String.self, forKey: .apnsKeyId)
         apnsKeySecret = try c.decodeIfPresent(String.self, forKey: .apnsKeySecret) ?? d.apnsKeySecret

@@ -84,6 +84,10 @@ _Avoid_: server, backend, daemon (when meaning the role)
 A GlucoBar app the Patient looks at: a Mac, the iPhone or the Watch. Devices show Readings and can Snooze; Macs also play sounds, and take over remote Actions while the Relay is offline.
 _Avoid_: client, companion
 
+**Live Activity**:
+The GlucoBar Reading on the iPhone's lock screen, Dynamic Island and the Watch's Smart Stack, kept current by the Relay through Apple's push service.
+_Avoid_: widget (that is the Watch complication), banner
+
 **Relay offline**:
 The state a Device shows when it hasn't reached the Relay for longer than the fallback time; a Mac then runs the full Alert pipeline itself.
 _Avoid_: disconnected, server down
