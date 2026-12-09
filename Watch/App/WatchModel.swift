@@ -27,41 +27,49 @@ final class WatchModel {
     func apply(_ new: RelayState) -> Bool {
         guard StateStore.save(new) else { return false }
         state = new
+        error = nil // a fresh state supersedes an earlier Snooze failure
         WidgetCenter.shared.reloadAllTimelines()
         return true
     }
 
     // MARK: Through the iPhone
 
-    /// Asks the iPhone for fresh state when it's reachable; otherwise the last push stays.
+    /// Asks the iPhone for fresh state when it's reachable. Best effort: the Relay's pushes are
+    /// the main path, so a failure is only logged and the last state stays.
     func requestRefresh() {
         guard session.isReachable else { return }
-        Task { await send([:]) }
+        Task {
+            do {
+                let reply = try await session.send(UncheckedReply(value: [:]))
+                if let state = WatchMessage.state(from: reply) { apply(state) }
+            } catch {
+                log.notice("Refresh through the iPhone failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
     }
 
     func snooze(minutes: Int) async {
         guard session.isReachable else {
-            error = "Snooze needs the iPhone nearby."
+            error = Self.notReachable
             return
         }
-        await send([WatchMessage.snooze: minutes])
-    }
-
-    private func send(_ message: [String: Any]) async {
         isBusy = true
         defer { isBusy = false }
         do {
-            let reply = try await session.send(UncheckedReply(value: message))
+            let reply = try await session.send(UncheckedReply(value: [WatchMessage.snooze: minutes]))
             if let state = WatchMessage.state(from: reply) {
                 apply(state)
-                error = nil
             } else {
-                error = reply[WatchMessage.error] as? String ?? "No answer from the iPhone."
+                error = "Snooze failed: " + (reply[WatchMessage.error] as? String ?? "no answer from the iPhone.")
             }
+        } catch let e as WCError where e.code == .notReachable {
+            error = Self.notReachable
         } catch {
-            self.error = "iPhone: \(error.localizedDescription)"
+            self.error = "Snooze failed: \(error.localizedDescription)"
         }
     }
+
+    private static let notReachable = "Snooze needs the iPhone nearby. Try again, or Snooze on the iPhone."
 
     // MARK: Push registration
 
