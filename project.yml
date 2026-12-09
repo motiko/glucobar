@@ -92,11 +92,13 @@ targets:
           - "*.plist"
           - "*.entitlements"
       - path: App/Services/KeychainSecretStore.swift
+      - path: Watch/WatchMessage.swift
       - path: App/AppIcon.icon
         type: file
         buildPhase: resources
     dependencies:
       - package: GlucoBarCore
+      - target: GlucoBarWatch
     info:
       path: Phone/Info.plist
       properties:
@@ -121,4 +123,73 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Phone/GlucoBarPhone.entitlements
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+  GlucoBarWatch:
+    # The Watch app: the Relay pushes its state here (the Watch can't reach the tailnet); Snooze
+    # and refresh go through the iPhone app over WatchConnectivity. Embedded in GlucoBarPhone.
+    type: application
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - path: Watch/App
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+      - path: Watch/WatchMessage.swift
+      - path: Watch/StateStore.swift
+      - path: Watch/Glance.swift
+      - path: App/AppIcon.icon
+        type: file
+        buildPhase: resources
+    dependencies:
+      - package: GlucoBarCore
+      - target: GlucoBarWatchComplication
+    info:
+      path: Watch/App/Info.plist
+      properties:
+        CFBundleDisplayName: GlucoBar
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: dev.moti.glucobar
+        WKBackgroundModes: [remote-notification]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moti.glucobar.watchkitapp
+        PRODUCT_NAME: GlucoBar
+        DEVELOPMENT_TEAM: RWNFPY7RQK
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        CODE_SIGN_ENTITLEMENTS: Watch/App/GlucoBarWatch.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: NO
+  GlucoBarWatchComplication:
+    type: app-extension
+    platform: watchOS
+    deploymentTarget: "10.0"
+    sources:
+      - path: Watch/Widget
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+      - path: Watch/StateStore.swift
+      - path: Watch/Glance.swift
+    dependencies:
+      - package: GlucoBarCore
+    info:
+      path: Watch/Widget/Info.plist
+      properties:
+        CFBundleDisplayName: GlucoBar
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moti.glucobar.watchkitapp.widgets
+        PRODUCT_NAME: GlucoBarComplication
+        DEVELOPMENT_TEAM: RWNFPY7RQK
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        CODE_SIGN_ENTITLEMENTS: Watch/Widget/GlucoBarComplication.entitlements
         GENERATE_INFOPLIST_FILE: NO

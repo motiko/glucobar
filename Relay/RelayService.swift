@@ -3,7 +3,8 @@ import GlucoBarCore
 import os
 
 /// The Relay (docs/adr/0004): polls the Glucose Source around the clock, owns Alert and Snooze
-/// state, sends Push Actions to the GlucoBar iPhone app, and serves its state to Devices.
+/// state, sends Push Actions to the GlucoBar iPhone app and its state to the Watch app, and
+/// serves its state to Devices.
 ///
 /// For now it performs Push Actions only: Macs still send ntfy/Telegram/Webhook themselves
 /// until they become Relay-aware, so the Relay doing them too would send every message twice.
@@ -22,6 +23,8 @@ actor RelayService {
     private var devices: Set<DeviceRegistration> = []
     private var token: String?
     private var consecutiveFailures = 0
+    /// The last state push to Watches: when, for which Reading, and what it showed at a glance.
+    private var lastWatchPush: (at: Date, reading: Date?, glance: String)?
 
     /// After start, give the Source this long before Signal Loss may fire.
     private let startGrace: TimeInterval = 120
@@ -183,6 +186,7 @@ actor RelayService {
         state.thresholds = config.thresholds
         state.staleAfterMinutes = config.display.staleAfterMinutes
         await evaluateAlerts(now: Date())
+        await pushToWatches(now: Date())
         saveStore()
         return delay
     }
@@ -224,7 +228,8 @@ actor RelayService {
         ]
         if push.timeSensitive || event.kind == .urgentLow { aps["interruption-level"] = "time-sensitive" }
         guard let payload = try? JSONSerialization.data(withJSONObject: ["aps": aps, "alert": event.kind.rawValue]) else { return }
-        for device in devices {
+        // Watches get Alert notifications mirrored from the iPhone, with its Snooze buttons.
+        for device in devices where device.kind == .phone {
             do {
                 try await apns.send(payload, to: device, collapseId: event.kind.rawValue)
                 log.notice("Push \(event.kind.rawValue, privacy: .public) sent to \(device.name ?? "device", privacy: .public)")
@@ -233,6 +238,37 @@ actor RelayService {
                 devices.remove(device)
             } catch {
                 log.error("Push failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    // MARK: Watch
+
+    /// Sends the state to every Watch as a background push: at once when what it shows at a
+    /// glance changed (range, Stale, Alerts, Snooze), otherwise for a new Reading at most every
+    /// `WatchPush.minInterval`, since watchOS throttles background pushes.
+    private func pushToWatches(now: Date, force: Bool = false) async {
+        let watches = devices.filter { $0.kind == .watch }
+        guard !watches.isEmpty, await apns.isConfigured else { return }
+        let glance = WatchPush.glanceKey(state, now: now)
+        let reading = state.latest?.timestamp
+        if !force, let last = lastWatchPush {
+            let glanceChanged = glance != last.glance
+            let newReadingDue = reading != last.reading && now.timeIntervalSince(last.at) >= WatchPush.minInterval
+            guard glanceChanged || newReadingDue else { return }
+        }
+        guard let payload = try? WatchPush.payload(state, now: now) else { return }
+        lastWatchPush = (now, reading, glance)
+        for device in watches {
+            do {
+                // Priority 5 is required for background pushes; a newer one replaces an undelivered one.
+                try await apns.send(payload, to: device, pushType: "background", priority: 5,
+                                    collapseId: "state", expiration: now.addingTimeInterval(30 * 60))
+            } catch APNsClient.Failure.unregistered(let reason) {
+                log.notice("Forgetting device \(device.name ?? "?", privacy: .public): \(reason, privacy: .public)")
+                devices.remove(device)
+            } catch {
+                log.error("Watch push failed: \(String(describing: error), privacy: .public)")
             }
         }
     }
@@ -252,6 +288,7 @@ actor RelayService {
             tracker.snoozeAll(until: Date().addingTimeInterval(TimeInterval(body.minutes * 60)))
             publishAlertState(now: Date())
             log.notice("Snoozed \(body.minutes, privacy: .public) min: \(self.tracker.firing.map(\.rawValue).joined(separator: ","), privacy: .public)")
+            await pushToWatches(now: Date())
             return encode(state)
         case ("POST", "/test-push"):
             // Sends a test Push Action (marked "(test)") to every registered Device.
@@ -265,7 +302,8 @@ actor RelayService {
             devices = devices.filter { $0.token != device.token }
             devices.insert(device)
             saveStore()
-            log.notice("Device registered: \(device.name ?? "?", privacy: .public) (\(device.environment.rawValue, privacy: .public))")
+            log.notice("Device registered: \(device.name ?? "?", privacy: .public) (\(device.kind.rawValue, privacy: .public), \(device.environment.rawValue, privacy: .public))")
+            if device.kind == .watch { await pushToWatches(now: Date(), force: true) }
             return .status(204)
         default:
             return .status(404)

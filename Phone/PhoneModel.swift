@@ -105,10 +105,13 @@ final class PhoneModel {
         defer { isRefreshing = false }
         await loadConfig() // cheap; picks up edits synced from other devices
         do {
-            state = try await client().state()
+            let fresh = try await client().state()
+            state = fresh
             relayError = nil
             lastFetch = Date()
+            WatchBridge.shared.send(fresh)
             await registerIfNeeded()
+            await registerWatchIfNeeded()
         } catch {
             relayError = Self.describe(error)
         }
@@ -116,8 +119,10 @@ final class PhoneModel {
 
     func snooze(minutes: Int) async {
         do {
-            state = try await client().snooze(minutes: minutes)
+            let fresh = try await client().snooze(minutes: minutes)
+            state = fresh
             relayError = nil
+            WatchBridge.shared.send(fresh)
         } catch {
             relayError = "Snooze failed: " + Self.describe(error)
         }
@@ -160,6 +165,35 @@ final class PhoneModel {
             log.notice("Registered for Push Actions")
         } catch {
             log.error("Push registration failed: \(Self.describe(error), privacy: .public)")
+        }
+    }
+
+    // MARK: Watch
+
+    private static let watchRegistrationKey = "watchRegistration"
+    /// In memory only, like `registeredToken`: re-registering once per launch repairs a Relay
+    /// that lost or mis-stored the Watch.
+    private var registeredWatchToken: String?
+
+    /// The Watch's push token, handed over by WatchBridge; kept until the Relay has it.
+    func registerWatch(_ registration: DeviceRegistration) async {
+        if let data = try? RelayAPI.encoder.encode(registration) {
+            UserDefaults.standard.set(data, forKey: Self.watchRegistrationKey)
+        }
+        await registerWatchIfNeeded()
+    }
+
+    private func registerWatchIfNeeded() async {
+        let defaults = UserDefaults.standard
+        guard let data = defaults.data(forKey: Self.watchRegistrationKey),
+              let registration = try? RelayAPI.decoder.decode(DeviceRegistration.self, from: data),
+              registration.token != registeredWatchToken else { return }
+        do {
+            try await client().register(registration)
+            registeredWatchToken = registration.token
+            log.notice("Registered the Watch for state pushes")
+        } catch {
+            log.error("Watch registration failed: \(Self.describe(error), privacy: .public)")
         }
     }
 

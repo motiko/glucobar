@@ -83,15 +83,107 @@ public struct SnoozeRequest: Codable, Sendable, Equatable {
 /// A Device asking for Push Actions. Re-sent whenever iOS hands the app a token.
 public struct DeviceRegistration: Codable, Sendable, Equatable, Hashable {
     public enum Environment: String, Codable, Sendable { case sandbox, production }
+    /// The iPhone gets Alert notifications; the Watch gets the Relay's state as background
+    /// pushes (Alert notifications reach it mirrored from the iPhone).
+    public enum Kind: String, Codable, Sendable { case phone, watch }
     /// The APNs device token, hex.
     public var token: String
     public var environment: Environment
     public var name: String?
+    public var kind: Kind
 
-    public init(token: String, environment: Environment, name: String? = nil) {
+    public init(token: String, environment: Environment, name: String? = nil, kind: Kind = .phone) {
         self.token = token
         self.environment = environment
         self.name = name
+        self.kind = kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        token = try c.decode(String.self, forKey: .token)
+        environment = try c.decode(Environment.self, forKey: .environment)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        kind = try c.decodeIfPresent(Kind.self, forKey: .kind) ?? .phone // registrations before the Watch app
+    }
+
+    /// The APNs topic for this Device, given the iPhone app's topic.
+    public func apnsTopic(phoneTopic: String) -> String {
+        kind == .watch ? phoneTopic + WatchPush.topicSuffix : phoneTopic
+    }
+}
+
+/// The Relay's state sent to the Watch app as a background push.
+public enum WatchPush {
+    /// The Watch app's bundle id is the iPhone app's plus this.
+    public static let topicSuffix = ".watchkitapp"
+    /// The payload key holding the compacted RelayState.
+    public static let stateKey = "state"
+    /// Hours of Readings a push carries (one every `spacing`), to stay under APNs' 4 KB limit.
+    public static let historyHours = 2
+    public static let spacing: TimeInterval = 5 * 60
+    /// Fewest seconds between two pushes for a new Reading; changes in Alerts, Snooze or range go out at once.
+    public static let minInterval: TimeInterval = 5 * 60
+
+    /// The whole push payload: `{"aps":{"content-available":1},"state":{...}}`.
+    public static func payload(_ state: RelayState, now: Date = Date()) throws -> Data {
+        let stateJSON = try RelayAPI.encoder.encode(state.compacted(now: now))
+        return Data("{\"aps\":{\"content-available\":1},\"\(stateKey)\":".utf8) + stateJSON + Data("}".utf8)
+    }
+
+    /// Reads the state back out of a push's userInfo.
+    public static func state(from userInfo: [AnyHashable: Any]) -> RelayState? {
+        guard let object = userInfo[stateKey],
+              let data = try? JSONSerialization.data(withJSONObject: object) else { return nil }
+        return try? RelayAPI.decoder.decode(RelayState.self, from: data)
+    }
+
+    /// What a Watch shows at a glance; a change here is pushed without waiting for `minInterval`.
+    public static func glanceKey(_ state: RelayState, now: Date) -> String {
+        let range = state.latest.map { state.range(of: $0.glucose).rawValue } ?? "none"
+        let snoozed = state.snoozedUntil.keys.map(\.rawValue).sorted()
+        return [range, state.isStale(now: now) ? "stale" : "fresh",
+                state.firing.map(\.rawValue).joined(separator: ","), snoozed.joined(separator: ",")]
+            .joined(separator: "|")
+    }
+}
+
+/// Where a Reading sits against the Patient's thresholds.
+public enum GlucoseRange: String, Codable, Sendable {
+    case urgentLow, low, inRange, high
+
+    public var displayName: String {
+        switch self {
+        case .urgentLow: "Urgent Low"
+        case .low: "Low"
+        case .inRange: "In range"
+        case .high: "High"
+        }
+    }
+}
+
+extension RelayState {
+    public func range(of g: Glucose) -> GlucoseRange {
+        if g < thresholds.urgentLow { return .urgentLow }
+        if g < thresholds.low { return .low }
+        if g > thresholds.high { return .high }
+        return .inRange
+    }
+
+    /// The state with only the last `WatchPush.historyHours` of Readings, one per
+    /// `WatchPush.spacing` plus the latest, so it fits a push payload.
+    public func compacted(now: Date = Date()) -> RelayState {
+        var copy = self
+        let cutoff = now.addingTimeInterval(-TimeInterval(WatchPush.historyHours * 3600))
+        var kept: [Reading] = []
+        for r in readings.reversed() where r.timestamp >= cutoff {
+            if let last = kept.last, last.timestamp.timeIntervalSince(r.timestamp) < WatchPush.spacing - 30 { continue }
+            kept.append(r)
+        }
+        if kept.isEmpty, let latest = readings.last { kept = [latest] } // Stale, but still the latest
+        copy.readings = kept.reversed()
+        copy.sourceError = sourceError.map { String($0.prefix(120)) }
+        return copy
     }
 }
 

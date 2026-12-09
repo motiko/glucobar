@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds the GlucoBar iPhone app and installs it on a connected, registered iPhone.
+# Builds the GlucoBar iPhone app (with the Watch app inside) and installs it on a connected,
+# registered iPhone. The Watch app follows through the iPhone's Watch app (My Watch → GlucoBar →
+# Install), or on its own with "Automatic App Install" on.
 #
 # Usage: scripts/phone-install.sh [device-name]     default: the first available iPhone
 #

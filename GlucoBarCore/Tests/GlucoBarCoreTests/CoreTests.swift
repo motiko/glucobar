@@ -389,3 +389,45 @@ private func reading(_ mg: Double, minutesAgo: Double = 0, trend: Trend? = .flat
         #expect(sync.isLegacyEnabled)
     }
 }
+
+@Suite struct WatchPushTests {
+    private func state(minutes: Int) -> RelayState {
+        RelayState(readings: (0..<minutes).reversed().map { reading(100 + Double($0 % 50), minutesAgo: Double($0)) },
+                   firing: [.high], snoozedUntil: [.high: t0.addingTimeInterval(900)],
+                   sourceError: String(repeating: "x", count: 500))
+    }
+
+    @Test func payloadFitsAPNsAndRoundTrips() throws {
+        let full = state(minutes: 24 * 60)
+        let data = try WatchPush.payload(full, now: t0)
+        #expect(data.count < 3500)
+        let userInfo = try #require(try JSONSerialization.jsonObject(with: data) as? [AnyHashable: Any])
+        let back = try #require(WatchPush.state(from: userInfo))
+        #expect(back.latest == full.latest)
+        #expect(back.readings.count <= 25)
+        #expect(back.firing == [.high])
+        #expect(back.snoozedUntil[.high] == full.snoozedUntil[.high])
+    }
+
+    @Test func compactingKeepsAStaleLatestReading() {
+        let old = RelayState(readings: [reading(90, minutesAgo: 600)])
+        #expect(old.compacted(now: t0).readings.count == 1)
+    }
+
+    @Test func registrationsWithoutKindArePhones() throws {
+        let json = Data(#"{"token":"abcd","environment":"sandbox"}"#.utf8)
+        let device = try RelayAPI.decoder.decode(DeviceRegistration.self, from: json)
+        #expect(device.kind == .phone)
+        #expect(device.apnsTopic(phoneTopic: "dev.moti.glucobar") == "dev.moti.glucobar")
+        var watch = device
+        watch.kind = .watch
+        #expect(watch.apnsTopic(phoneTopic: "dev.moti.glucobar") == "dev.moti.glucobar.watchkitapp")
+    }
+
+    @Test func glanceKeyChangesWithRange() {
+        var s = RelayState(readings: [reading(100)])
+        let inRange = WatchPush.glanceKey(s, now: t0)
+        s.readings = [reading(200)]
+        #expect(WatchPush.glanceKey(s, now: t0) != inRange)
+    }
+}

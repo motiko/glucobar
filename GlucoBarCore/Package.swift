@@ -5,7 +5,7 @@ import PackageDescription
 // Security/Keychain, AVFoundation or CryptoKit imports in this package.
 let package = Package(
     name: "GlucoBarCore",
-    platforms: [.macOS(.v14), .iOS(.v17)],
+    platforms: [.macOS(.v14), .iOS(.v17), .watchOS(.v10)],
     products: [
         .library(name: "GlucoBarCore", targets: ["GlucoBarCore"]),
     ],

@@ -37,14 +37,15 @@ actor APNsClient {
     var isConfigured: Bool { credentials != nil }
 
     func send(_ payload: Data, to device: DeviceRegistration, pushType: String = "alert",
-              priority: Int = 10, collapseId: String? = nil) async throws {
+              priority: Int = 10, collapseId: String? = nil, expiration: Date? = nil) async throws {
         guard let credentials else { throw Failure.rejected(0, "APNs key not configured") }
         let host = device.environment == .production ? "api.push.apple.com" : "api.sandbox.push.apple.com"
         var request = URLRequest(url: URL(string: "https://\(host)/3/device/\(device.token)")!)
         request.httpMethod = "POST"
         request.httpBody = payload
         request.setValue("bearer \(try jwt(credentials))", forHTTPHeaderField: "authorization")
-        request.setValue(credentials.topic, forHTTPHeaderField: "apns-topic")
+        request.setValue(device.apnsTopic(phoneTopic: credentials.topic), forHTTPHeaderField: "apns-topic")
+        if let expiration { request.setValue(String(Int(expiration.timeIntervalSince1970)), forHTTPHeaderField: "apns-expiration") }
         request.setValue(pushType, forHTTPHeaderField: "apns-push-type")
         request.setValue(String(priority), forHTTPHeaderField: "apns-priority")
         if let collapseId { request.setValue(collapseId, forHTTPHeaderField: "apns-collapse-id") }
