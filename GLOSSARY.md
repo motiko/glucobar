@@ -1,6 +1,6 @@
 # GlucoBar
 
-A macOS app that shows the user's own current glucose next to the menu bar clock, using data from Abbott's LibreLinkUp follower service, and raises alerts when it goes out of range.
+A macOS app that shows the user's own current glucose next to the menu bar clock, using data from Abbott's LibreLinkUp follower service, and raises alerts when it goes out of range. An iPhone app (later a Watch app) and an always-on Relay share its settings.
 
 ## Language
 
@@ -62,6 +62,10 @@ _Avoid_: API call, callback
 An Action that pushes the Alert to every phone or computer subscribed to the user's ntfy topic. Urgent Low is sent at the highest priority.
 _Avoid_: push, phone alert
 
+**Push Action**:
+An Action that sends the Alert as a notification to the GlucoBar iPhone and Watch apps, with a Snooze button.
+_Avoid_: APNs, ntfy (that is the ntfy Action), phone alert
+
 **Telegram Action**:
 An Action that sends an Alert message to a Telegram chat via the user's own bot.
 _Avoid_: messenger, chat notification
@@ -69,3 +73,17 @@ _Avoid_: messenger, chat notification
 **Notification sound** / **Urgent sound**:
 The two sound Actions: a normal attention sound, and an insistent one for situations that need immediate response.
 _Avoid_: ping, alarm
+
+## Devices
+
+**Relay**:
+The always-on GlucoBar process (on a server, not a laptop) that watches the Patient's glucose around the clock, owns Alert and Snooze state, and is the only one that sends remote Actions.
+_Avoid_: server, backend, daemon (when meaning the role)
+
+**Device**:
+A GlucoBar app the Patient looks at: a Mac, the iPhone or the Watch. Devices show Readings and can Snooze; Macs also play sounds, and take over remote Actions while the Relay is offline.
+_Avoid_: client, companion
+
+**Relay offline**:
+The state a Device shows when it hasn't reached the Relay for longer than the fallback time; a Mac then runs the full Alert pipeline itself.
+_Avoid_: disconnected, server down

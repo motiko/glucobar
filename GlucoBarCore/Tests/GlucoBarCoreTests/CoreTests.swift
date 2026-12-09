@@ -290,7 +290,8 @@ private func reading(_ mg: Double, minutesAgo: Double = 0, trend: Trend? = .flat
 @Suite struct SettingsSyncTests {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     var local: URL { dir.appendingPathComponent("mac/.config/glucobar/config.json") }
-    var cloud: URL { dir.appendingPathComponent("iCloud") }
+    var cloud: URL { dir.appendingPathComponent("container") }
+    var legacy: URL { dir.appendingPathComponent("CloudDocs") }
 
     private func write(_ config: GlucoBarConfig, to url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -343,5 +344,48 @@ private func reading(_ mg: Double, minutesAgo: Double = 0, trend: Trend? = .flat
 
         try sync.enable(useCloudCopy: false)
         #expect(try read(sync.cloudURL) == mine)
+    }
+
+    /// A Mac set up by an older build: config.json in iCloud Drive/GlucoBar, symlinked.
+    private func legacySetup(_ config: GlucoBarConfig) throws -> SettingsSync {
+        let sync = SettingsSync(localURL: local, cloudRoot: cloud, legacyRoot: legacy)
+        try write(config, to: sync.legacyURL)
+        try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: local, withDestinationURL: sync.legacyURL)
+        return sync
+    }
+
+    @Test func firstMigratedMacCopiesLegacySettingsIntoTheContainer() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var mine = GlucoBarConfig(); mine.polling.intervalSeconds = 90
+        let sync = try legacySetup(mine)
+        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
+
+        #expect(sync.isLegacyEnabled && !sync.isEnabled)
+        #expect(try sync.migrateFromLegacy())
+        #expect(sync.isEnabled && !sync.isLegacyEnabled)
+        #expect(try ConfigStore(url: local).loadOrCreate() == mine)
+        // Older Macs still symlinked to the legacy file keep working.
+        #expect(try read(sync.legacyURL) == mine)
+        let note = sync.legacyURL.deletingLastPathComponent().appendingPathComponent("README.txt")
+        #expect(FileManager.default.fileExists(atPath: note.path))
+    }
+
+    @Test func laterMigratedMacAdoptsTheContainerCopy() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sync = try legacySetup(GlucoBarConfig())
+        var shared = GlucoBarConfig(); shared.debugLogging = true
+        try write(shared, to: sync.cloudURL)
+
+        #expect(try sync.migrateFromLegacy())
+        #expect(try ConfigStore(url: local).loadOrCreate() == shared)
+    }
+
+    @Test func migrationWaitsForTheContainer() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sync = try legacySetup(GlucoBarConfig())
+        // No container yet (e.g. an ad-hoc build that can't create it): keep the legacy sync.
+        #expect(try !sync.migrateFromLegacy())
+        #expect(sync.isLegacyEnabled)
     }
 }

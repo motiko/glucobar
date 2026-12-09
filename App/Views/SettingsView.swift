@@ -359,6 +359,7 @@ extension ActionConfig {
         case .ntfy(let c): "Phone push (ntfy: \(c.topic.isEmpty ? "no topic" : c.topic))"
         case .webhook(let c): "Webhook (\(URL(string: c.url)?.host() ?? "no URL"))"
         case .telegram: "Telegram \(name) (not supported yet)"
+        case .push: "iPhone push (GlucoBar app, via the Relay)"
         }
     }
 }
@@ -379,6 +380,7 @@ private struct ActionsTab: View {
                             add("phone", .ntfy(NtfyActionConfig(topic: Self.randomTopic())))
                         }
                         Button("Webhook") { add("webhook", .webhook(WebhookActionConfig(url: ""))) }
+                        Button("iPhone push (GlucoBar app)") { add("iphone", .push(PushActionConfig())) }
                     }
                     .fixedSize()
                 }
@@ -422,6 +424,13 @@ private struct ActionSection: View {
                 webhookFields(c)
             case .telegram:
                 Text("Telegram isn't supported yet.").foregroundStyle(.secondary)
+            case .push(let c):
+                Toggle(isOn: Binding(
+                    get: { c.timeSensitive },
+                    set: { var v = c; v.timeSensitive = $0; model.config.actions[name] = .push(v) })) {
+                    Text("Time Sensitive")
+                    Text("Shows through Focus. Sent by the Relay to the GlucoBar iPhone app, with Snooze buttons.")
+                }
             case nil:
                 EmptyView()
             }
@@ -556,7 +565,7 @@ private struct GeneralTab: View {
     }
 }
 
-/// "Sync settings via iCloud Drive", asking which settings win if another Mac already syncs.
+/// "Sync settings via iCloud", asking which settings win if another device already syncs.
 private struct SyncSection: View {
     @Bindable var model: AppModel
     @State private var askWhichSettings = false
@@ -564,7 +573,7 @@ private struct SyncSection: View {
 
     var body: some View {
         Section {
-            Toggle("Sync settings via iCloud Drive", isOn: Binding(
+            Toggle("Sync settings via iCloud", isOn: Binding(
                 get: { model.syncEnabled },
                 set: { on in
                     if on && model.settingsSync.cloudCopyExists { askWhichSettings = true } else { apply(on) }
@@ -576,7 +585,7 @@ private struct SyncSection: View {
         } footer: {
             Text(footer)
         }
-        .confirmationDialog("Another Mac already syncs GlucoBar settings.", isPresented: $askWhichSettings) {
+        .confirmationDialog("Another device already syncs GlucoBar settings.", isPresented: $askWhichSettings) {
             Button("Use the Settings from iCloud") { apply(true, useCloudCopy: true) }
             Button("Replace Them with This Mac's") { apply(true, useCloudCopy: false) }
             Button("Cancel", role: .cancel) {}
@@ -589,7 +598,8 @@ private struct SyncSection: View {
         if !model.settingsSync.isAvailable && !model.syncEnabled {
             return "Turn on iCloud Drive in System Settings → Apple Account → iCloud to sync settings."
         }
-        return "Alerts, Actions and display settings are shared by every Mac with this on. "
+        return "Alerts, Actions and display settings are shared by every Mac with this on, the "
+            + "iPhone app and the Relay. The file is in iCloud Drive → GlucoBar. "
             + (KeychainSecretStore.syncAvailable
                 ? "Passwords and tokens sync through iCloud Keychain."
                 : "Passwords and tokens stay in each Mac's Keychain, so sign in once on each Mac.")

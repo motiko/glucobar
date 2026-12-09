@@ -9,9 +9,10 @@ public enum ActionConfig: Codable, Sendable, Equatable {
     case webhook(WebhookActionConfig)
     case telegram(TelegramActionConfig)
     case ntfy(NtfyActionConfig)
+    case push(PushActionConfig)
 
     private enum CodingKeys: String, CodingKey { case type }
-    private enum Kind: String, Codable { case sound, webhook, telegram, ntfy }
+    private enum Kind: String, Codable { case sound, webhook, telegram, ntfy, push }
 
     public init(from decoder: Decoder) throws {
         let kind = try decoder.container(keyedBy: CodingKeys.self).decode(Kind.self, forKey: .type)
@@ -20,6 +21,7 @@ public enum ActionConfig: Codable, Sendable, Equatable {
         case .webhook: self = .webhook(try WebhookActionConfig(from: decoder))
         case .telegram: self = .telegram(try TelegramActionConfig(from: decoder))
         case .ntfy: self = .ntfy(try NtfyActionConfig(from: decoder))
+        case .push: self = .push(try PushActionConfig(from: decoder))
         }
     }
 
@@ -30,6 +32,7 @@ public enum ActionConfig: Codable, Sendable, Equatable {
         case .webhook(let a): try c.encode(Kind.webhook, forKey: .type); try a.encode(to: encoder)
         case .telegram(let a): try c.encode(Kind.telegram, forKey: .type); try a.encode(to: encoder)
         case .ntfy(let a): try c.encode(Kind.ntfy, forKey: .type); try a.encode(to: encoder)
+        case .push(let a): try c.encode(Kind.push, forKey: .type); try a.encode(to: encoder)
         }
     }
 
@@ -37,6 +40,22 @@ public enum ActionConfig: Codable, Sendable, Equatable {
         "notificationSound": .sound(SoundActionConfig(sound: .notification, bypassFocusAndMute: false)),
         "urgentSound": .sound(SoundActionConfig(sound: .urgent, bypassFocusAndMute: true)),
     ]
+}
+
+/// Push Action: a notification on the GlucoBar iPhone (and Watch) app, with Snooze buttons.
+/// Sent by the Relay only; Macs skip it.
+public struct PushActionConfig: Codable, Sendable, Equatable {
+    /// Time Sensitive: shows through Focus and notification summaries.
+    public var timeSensitive: Bool
+
+    public init(timeSensitive: Bool = true) { self.timeSensitive = timeSensitive }
+
+    private enum CodingKeys: String, CodingKey { case timeSensitive }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        timeSensitive = try c.decodeIfPresent(Bool.self, forKey: .timeSensitive) ?? true
+    }
 }
 
 public enum SoundKind: String, Codable, Sendable { case notification, urgent }

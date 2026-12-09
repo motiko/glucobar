@@ -37,10 +37,88 @@ targets:
         LSUIElement: true # menu bar only, no Dock icon
         LSApplicationCategoryType: public.app-category.medical
         NSHumanReadableCopyright: "MIT License"
+        # Shows the iCloud container (config.json) as "GlucoBar" in iCloud Drive.
+        NSUbiquitousContainers:
+          iCloud.dev.moti.glucobar:
+            NSUbiquitousContainerIsDocumentScopePublic: true
+            NSUbiquitousContainerName: GlucoBar
+            NSUbiquitousContainerSupportedFolderLevels: One
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.moti.glucobar
         PRODUCT_NAME: GlucoBar
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon # App/AppIcon.icon, from .impeccable/build/icon.py
         ENABLE_HARDENED_RUNTIME: YES
+        GENERATE_INFOPLIST_FILE: NO
+  GlucoBarRelay:
+    # The always-on Relay (docs/adr/0004): a background-only app bundle so it can carry its
+    # provisioning profile (iCloud Keychain + iCloud container). Deploy with scripts/relay-deploy.sh.
+    type: application
+    platform: macOS
+    sources:
+      - path: Relay
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+      - path: App/Services/KeychainSecretStore.swift
+    dependencies:
+      - package: GlucoBarCore
+    configFiles:
+      Debug: Config/Signing.xcconfig
+      Release: Config/Signing.xcconfig
+    info:
+      path: Relay/Info.plist
+      properties:
+        CFBundleDisplayName: GlucoBar Relay
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSBackgroundOnly: true
+        NSHumanReadableCopyright: "MIT License"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moti.glucobar.relay
+        PRODUCT_NAME: GlucoBarRelay
+        ENABLE_HARDENED_RUNTIME: YES
+        GENERATE_INFOPLIST_FILE: NO
+  GlucoBarPhone:
+    # The iPhone app (docs/adr/0004): Readings and Snooze through the Relay, settings in the
+    # iCloud container. Installed from Xcode onto a registered iPhone (automatic signing).
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Phone
+        excludes:
+          - "*.plist"
+          - "*.entitlements"
+      - path: App/Services/KeychainSecretStore.swift
+      - path: App/AppIcon.icon
+        type: file
+        buildPhase: resources
+    dependencies:
+      - package: GlucoBarCore
+    info:
+      path: Phone/Info.plist
+      properties:
+        CFBundleDisplayName: GlucoBar
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        # The Relay is plain HTTP on the tailnet (inside WireGuard), addressed by its 100.x IP,
+        # which ATS exceptions can't name. Don't add NSAllowsLocalNetworking: with it present,
+        # iOS ignores NSAllowsArbitraryLoads, and 100.x isn't "local".
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.moti.glucobar
+        PRODUCT_NAME: GlucoBar
+        DEVELOPMENT_TEAM: RWNFPY7RQK
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_IDENTITY: Apple Development
+        CODE_SIGN_ENTITLEMENTS: Phone/GlucoBarPhone.entitlements
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         GENERATE_INFOPLIST_FILE: NO

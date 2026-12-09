@@ -42,6 +42,7 @@ final class AppModel {
 
     init() {
         let sync = SettingsSync(localURL: configStore.url)
+        Self.migrateLegacySync(sync)
         if sync.isEnabled { sync.ensureDownloaded() }
         do {
             config = try configStore.loadOrCreate()
@@ -61,6 +62,36 @@ final class AppModel {
         }
         watchConfig()
         restartPolling()
+        primeICloudContainer()
+    }
+
+    /// Moves a Mac still syncing through the old iCloud Drive folder to the iCloud container.
+    @discardableResult
+    private static func migrateLegacySync(_ sync: SettingsSync) -> Bool {
+        guard sync.isLegacyEnabled else { return false }
+        let log = Logger(subsystem: "dev.moti.glucobar", category: "app")
+        do {
+            guard try sync.migrateFromLegacy() else { return false }
+            log.notice("Settings sync moved to the iCloud container")
+            return true
+        } catch {
+            log.error("Settings sync migration failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+    }
+
+    /// Asks iCloud to set up GlucoBar's container on this Mac (the first call can take a while,
+    /// so off the main thread). A Mac waiting to migrate its legacy sync does so once it exists.
+    private func primeICloudContainer() {
+        Task.detached(priority: .utility) {
+            _ = FileManager.default.url(forUbiquityContainerIdentifier: SettingsSync.containerIdentifier)
+            await MainActor.run { [weak self] in
+                guard let self, Self.migrateLegacySync(self.settingsSync) else { return }
+                self.syncEnabled = self.settingsSync.isEnabled
+                self.watchConfig()
+                self.reloadConfig()
+            }
+        }
     }
 
     private func watchConfig() {
@@ -271,6 +302,17 @@ final class AppModel {
         case .webhook(let c): WebhookPerformer(config: c, secrets: secrets)
         case .telegram(let c): TelegramPerformer(config: c, secrets: secrets)
         case .ntfy(let c): NtfyPerformer(config: c, secrets: secrets)
+        case .push: RelayOnlyPerformer()
+        }
+    }
+
+    /// Push Actions are sent by the Relay (ADR 0004); a Mac has nothing to do for them.
+    private struct RelayOnlyPerformer: ActionPerformer {
+        struct SentByRelay: Error, CustomStringConvertible {
+            var description: String { "iPhone pushes are sent by the Relay, not this Mac" }
+        }
+        func perform(_ event: AlertEvent) async throws {
+            if event.isTest { throw SentByRelay() }
         }
     }
 

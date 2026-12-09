@@ -10,11 +10,11 @@
 // To also keep secrets in iCloud Keychain (team RWNFPY7RQK only), sign like a release:
 //   CODE_SIGN_IDENTITY = Developer ID Application
 //   DEVELOPMENT_TEAM = RWNFPY7RQK
-//   PROVISIONING_PROFILE_SPECIFIER = ce468c00-52a0-4640-b65a-a6035bb166c7
+//   PROVISIONING_PROFILE_SPECIFIER = 0f5c4600-52eb-4200-bba8-eaff76615af8
 //   CODE_SIGN_ENTITLEMENTS = App/GlucoBar.entitlements
 // and install the profile once:
 //   cp Config/GlucoBar_Developer_ID.provisionprofile \
-//     ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/ce468c00-52a0-4640-b65a-a6035bb166c7.provisionprofile
+//     ~/Library/Developer/Xcode/UserData/Provisioning\ Profiles/0f5c4600-52eb-4200-bba8-eaff76615af8.provisionprofile
 CODE_SIGN_IDENTITY = -
 CODE_SIGN_STYLE = Manual
 #include? "Local.xcconfig"

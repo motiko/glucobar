@@ -11,6 +11,8 @@ public struct GlucoBarConfig: Codable, Sendable, Equatable {
     /// Named Actions; Alerts refer to them by key.
     public var actions: [String: ActionConfig] = ActionConfig.defaults
     public var libreLinkUp = LibreLinkUpSettings()
+    /// The always-on Relay (ADR 0004); nil until one is set up.
+    public var relay: RelayConfig?
     public var launchAtLogin = true
     /// Write glucose values to the system log in clear text (otherwise they're redacted).
     public var debugLogging = false
@@ -32,6 +34,7 @@ public struct GlucoBarConfig: Codable, Sendable, Equatable {
         }
         actions = try c.decodeIfPresent([String: ActionConfig].self, forKey: .actions) ?? d.actions
         libreLinkUp = try c.decodeIfPresent(LibreLinkUpSettings.self, forKey: .libreLinkUp) ?? d.libreLinkUp
+        relay = try c.decodeIfPresent(RelayConfig.self, forKey: .relay)
         launchAtLogin = try c.decodeIfPresent(Bool.self, forKey: .launchAtLogin) ?? d.launchAtLogin
         debugLogging = try c.decodeIfPresent(Bool.self, forKey: .debugLogging) ?? d.debugLogging
     }
@@ -138,5 +141,36 @@ public struct LibreLinkUpSettings: Codable, Sendable, Equatable {
         product = try c.decodeIfPresent(String.self, forKey: .product) ?? d.product
         region = try c.decodeIfPresent(String.self, forKey: .region)
         patientId = try c.decodeIfPresent(String.self, forKey: .patientId)
+    }
+}
+
+/// Where Devices find the Relay, and how it reaches Apple's push service.
+public struct RelayConfig: Codable, Sendable, Equatable {
+    /// Base URL on the tailnet, e.g. "http://peold:8787".
+    public var url: String
+    /// SecretStore name of the bearer token every Relay request carries.
+    public var tokenSecret = "relay.token"
+    /// APNs auth key id (Apple Developer → Keys); the .p8 itself is the secret `apnsKeySecret`.
+    public var apnsKeyId: String?
+    public var apnsKeySecret = "relay.apnsKey"
+    public var apnsTeamId = "RWNFPY7RQK"
+    /// The app the pushes go to (the APNs topic).
+    public var apnsTopic = "dev.moti.glucobar"
+
+    public init(url: String) { self.url = url }
+
+    /// SecretStore name under which the Relay publishes `url`, for Devices whose copy of
+    /// config.json hasn't synced yet.
+    public static let urlSecret = "relay.url"
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = RelayConfig(url: "")
+        url = try c.decode(String.self, forKey: .url)
+        tokenSecret = try c.decodeIfPresent(String.self, forKey: .tokenSecret) ?? d.tokenSecret
+        apnsKeyId = try c.decodeIfPresent(String.self, forKey: .apnsKeyId)
+        apnsKeySecret = try c.decodeIfPresent(String.self, forKey: .apnsKeySecret) ?? d.apnsKeySecret
+        apnsTeamId = try c.decodeIfPresent(String.self, forKey: .apnsTeamId) ?? d.apnsTeamId
+        apnsTopic = try c.decodeIfPresent(String.self, forKey: .apnsTopic) ?? d.apnsTopic
     }
 }
