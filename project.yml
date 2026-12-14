@@ -32,8 +32,8 @@ targets:
       path: App/Info.plist
       properties:
         CFBundleDisplayName: GlucoBar
-        CFBundleShortVersionString: "0.5.0"
-        CFBundleVersion: "27"
+        CFBundleShortVersionString: "0.6.0"
+        CFBundleVersion: "34"
         LSUIElement: true # menu bar only, no Dock icon
         LSApplicationCategoryType: public.app-category.medical
         NSHumanReadableCopyright: "MIT License"
