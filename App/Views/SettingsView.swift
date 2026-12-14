@@ -565,47 +565,64 @@ private struct GeneralTab: View {
     }
 }
 
-/// "Sync settings via iCloud", asking which settings win if another device already syncs.
+/// "Sync settings via iCloud", asking which settings win if iCloud already holds different ones.
 private struct SyncSection: View {
     @Bindable var model: AppModel
     @State private var askWhichSettings = false
+    @State private var checking = false
     @State private var error: String?
 
     var body: some View {
         Section {
             Toggle("Sync settings via iCloud", isOn: Binding(
                 get: { model.syncEnabled },
-                set: { on in
-                    if on && model.settingsSync.cloudCopyExists { askWhichSettings = true } else { apply(on) }
-                }))
-                .disabled(!model.settingsSync.isAvailable && !model.syncEnabled)
-            if let error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                set: { on in on ? turnOn() : apply(false) }))
+                .disabled(checking || (!CloudKitConfigCloud.isEntitled && !model.syncEnabled))
+            if let status {
+                Text(status.text).font(.caption).foregroundStyle(status.isError ? .red : .secondary)
             }
         } footer: {
             Text(footer)
         }
-        .confirmationDialog("Another device already syncs GlucoBar settings.", isPresented: $askWhichSettings) {
-            Button("Use the Settings from iCloud") { apply(true, useCloudCopy: true) }
-            Button("Replace Them with This Mac's") { apply(true, useCloudCopy: false) }
+        .confirmationDialog("iCloud already has GlucoBar settings from another device.", isPresented: $askWhichSettings) {
+            Button("Use the Settings from iCloud") { apply(true, preferLocal: false) }
+            Button("Replace Them with This Mac's") { apply(true, preferLocal: true) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This Mac's current settings are kept as config.before-sync.json if you use the ones from iCloud.")
+        }
+    }
+
+    private var status: (text: String, isError: Bool)? {
+        if let error { return (error, true) }
+        switch model.syncStatus {
+        case .off: return nil
+        case .syncing: return ("Syncing…", false)
+        case .synced(let at): return ("Synced \(at.formatted(date: .omitted, time: .shortened)).", false)
+        case .failed(let reason): return ("Not synced: \(reason) This Mac keeps using its own copy.", true)
         }
     }
 
     private var footer: String {
-        if !model.settingsSync.isAvailable && !model.syncEnabled {
-            return "Turn on iCloud Drive in System Settings → Apple Account → iCloud to sync settings."
+        if !CloudKitConfigCloud.isEntitled {
+            return "This build isn't signed for iCloud, so settings stay on this Mac."
         }
         return "Alerts, Actions and display settings are shared by every Mac with this on, the "
-            + "iPhone app and the Relay. The file is in iCloud Drive → GlucoBar. "
+            + "iPhone app and the Relay. Needs only an iCloud account, not iCloud Drive; while "
+            + "iCloud is unavailable this Mac uses its own copy and catches up later. "
             + (KeychainSecretStore.syncAvailable
                 ? "Passwords and tokens sync through iCloud Keychain."
                 : "Passwords and tokens stay in each Mac's Keychain, so sign in once on each Mac.")
     }
 
-    private func apply(_ on: Bool, useCloudCopy: Bool = false) {
-        error = model.setSettingsSync(on, useCloudCopy: useCloudCopy)
+    private func turnOn() {
+        checking = true
+        Task {
+            let differ = await model.cloudSettingsDiffer()
+            checking = false
+            if differ { askWhichSettings = true } else { apply(true, preferLocal: true) }
+        }
+    }
+
+    private func apply(_ on: Bool, preferLocal: Bool = true) {
+        error = model.setSettingsSync(on, preferLocal: preferLocal)
     }
 }

@@ -24,65 +24,53 @@ final class PhoneModel {
 
     var unit: GlucoseUnit { state?.unit ?? config?.displayUnit(patientUnit: nil) ?? .mgPerDL }
 
-    // MARK: Config in the iCloud container
+    // MARK: Config (local copy synced through CloudKit, docs/adr/0006)
 
-    private var containerFile: URL? {
-        FileManager.default.url(forUbiquityContainerIdentifier: SettingsSync.containerIdentifier)?
-            .appendingPathComponent("Documents/config.json")
+    private static var configURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("config.json")
     }
 
+    private let syncer = ConfigSyncer(fileURL: PhoneModel.configURL, cloud: CloudKitConfigCloud())
+
+    /// Syncs with iCloud, then reads this iPhone's copy, which also works while iCloud is unavailable.
     func loadConfig() async {
-        let file = await Task.detached { [weak self] in await self?.containerFileOffMain() }.value
-        guard let file else {
-            configError = "iCloud Drive is off, or this iPhone isn't signed in to iCloud."
-            return
-        }
-        if !FileManager.default.fileExists(atPath: file.path) {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: file)
-            for _ in 0..<20 where !FileManager.default.fileExists(atPath: file.path) {
-                try? await Task.sleep(for: .milliseconds(500))
+        var syncError: Error?
+        do { try await syncer.sync() } catch { syncError = error }
+        do {
+            let file = Self.configURL
+            if FileManager.default.fileExists(atPath: file.path) {
+                config = try JSONDecoder().decode(GlucoBarConfig.self, from: Data(contentsOf: file))
+                configError = syncError.map { "Settings not synced: \(CloudKitConfigCloud.describe($0))" }
+            } else {
+                configError = syncError.map { "No settings yet: \(CloudKitConfigCloud.describe($0))" }
+                    ?? "No settings in iCloud yet. Turn on “Sync settings via iCloud” on a Mac."
             }
-        }
-        var readError: NSError?
-        var loaded: GlucoBarConfig?
-        var decodeError: Error?
-        NSFileCoordinator().coordinate(readingItemAt: file, options: [], error: &readError) { url in
-            do { loaded = try JSONDecoder().decode(GlucoBarConfig.self, from: Data(contentsOf: url)) } catch { decodeError = error }
-        }
-        if let loaded {
-            config = loaded
-            configError = nil
-        } else {
-            configError = "Settings not found in iCloud Drive → GlucoBar. Turn on “Sync settings via iCloud” on a Mac. "
-                + (decodeError ?? readError).map { "(\($0.localizedDescription))" }.orEmpty
+        } catch {
+            configError = "Settings unreadable: \(error.localizedDescription)"
         }
     }
 
-    private nonisolated func containerFileOffMain() async -> URL? {
-        FileManager.default.url(forUbiquityContainerIdentifier: SettingsSync.containerIdentifier)?
-            .appendingPathComponent("Documents/config.json")
-    }
-
-    /// Writes the edited config back; Macs and the Relay pick it up through iCloud.
+    /// Saves the edited config here and uploads it; Macs and the Relay pick it up from iCloud.
     func save(_ new: GlucoBarConfig) {
-        guard let file = containerFile else { configError = "iCloud Drive is unavailable."; return }
-        var coordError: NSError?
-        var writeError: Error?
-        NSFileCoordinator().coordinate(writingItemAt: file, options: .forReplacing, error: &coordError) { url in
-            do { try ConfigStore(url: url).save(new) } catch { writeError = error }
-        }
-        if let error = writeError ?? coordError {
-            configError = "Could not save: \(error.localizedDescription)"
-        } else {
+        do {
+            try ConfigStore(url: Self.configURL).save(new)
             config = new
             configError = nil
+        } catch {
+            configError = "Could not save: \(error.localizedDescription)"
+            return
+        }
+        Task {
+            do { try await syncer.sync() } catch {
+                configError = "Saved on this iPhone; not synced yet: \(CloudKitConfigCloud.describe(error))"
+            }
         }
     }
 
     // MARK: Relay
 
     private func client() throws -> RelayClient {
-        // The Relay publishes its address in iCloud Keychain too, which often syncs before iCloud Drive.
+        // The Relay publishes its address in iCloud Keychain too, which often syncs before the settings.
         let address = config?.relay?.preferredURL ?? (try? secrets.secret(named: RelayConfig.urlSecret)) ?? nil
         guard let address, let url = URL(string: address) else {
             throw RelaySetupError("No Relay in the settings yet." + (configError.map { " \($0)" } ?? ""))
@@ -259,8 +247,4 @@ final class PhoneModel {
         }
         return (error as? LocalizedError)?.errorDescription ?? String(describing: error)
     }
-}
-
-private extension Optional where Wrapped == String {
-    var orEmpty: String { self ?? "" }
 }

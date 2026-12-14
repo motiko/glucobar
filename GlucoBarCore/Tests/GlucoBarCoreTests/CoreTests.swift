@@ -287,106 +287,243 @@ private func reading(_ mg: Double, minutesAgo: Double = 0, trend: Trend? = .flat
     }
 }
 
-@Suite struct SettingsSyncTests {
+/// An in-memory cloud copy that rejects saves based on a stale fetch, like CloudKit does.
+private actor FakeCloud: ConfigCloud {
+    private(set) var stored: CloudConfig?
+    private(set) var saves = 0
+    private var version = 0
+    /// Simulates another device saving between this device's fetch and save.
+    var interleave: CloudConfig?
+
+    init(_ stored: CloudConfig? = nil) {
+        self.stored = stored.map { CloudConfig(json: $0.json, editedAt: $0.editedAt, tag: "0") }
+    }
+
+    func fetch() async throws -> CloudConfig? { stored }
+
+    func save(_ json: Data, editedAt: Date, replacing: CloudConfig?) async throws {
+        if let other = interleave {
+            interleave = nil
+            put(other)
+            throw ConfigCloudConflict()
+        }
+        guard replacing?.tag == stored?.tag else { throw ConfigCloudConflict() }
+        put(CloudConfig(json: json, editedAt: editedAt))
+        saves += 1
+    }
+
+    func setInterleave(_ c: CloudConfig) { interleave = c }
+
+    private func put(_ c: CloudConfig) {
+        version += 1
+        stored = CloudConfig(json: c.json, editedAt: c.editedAt, tag: "\(version)")
+    }
+}
+
+@Suite struct ConfigSyncTests {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    var file: URL { dir.appendingPathComponent("config.json") }
+
+    private func json(_ c: GlucoBarConfig) throws -> Data { try JSONEncoder().encode(c) }
+    private func write(_ c: GlucoBarConfig, modified: Date = Date()) throws {
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try json(c).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+    }
+    private func local() throws -> GlucoBarConfig { try ConfigStore(url: file).loadOrCreate() }
+    private func decode(_ c: CloudConfig?) throws -> GlucoBarConfig? {
+        try c.map { try JSONDecoder().decode(GlucoBarConfig.self, from: $0.json) }
+    }
+    private var mine: GlucoBarConfig { var c = GlucoBarConfig(); c.libreLinkUp.email = "me@example.com"; return c }
+    private var theirs: GlucoBarConfig { var c = GlucoBarConfig(); c.polling.intervalSeconds = 120; return c }
+
+    @Test func firstDeviceUploadsItsSettings() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(mine)
+        let cloud = FakeCloud()
+        let syncer = ConfigSyncer(fileURL: file, cloud: cloud)
+        #expect(try await syncer.sync() == .pushed)
+        #expect(try await decode(cloud.stored) == mine)
+        #expect(try await syncer.sync() == .unchanged)
+    }
+
+    @Test func defaultsAreNeverUploaded() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(GlucoBarConfig())
+        let cloud = FakeCloud()
+        #expect(try await ConfigSyncer(fileURL: file, cloud: cloud).sync() == .nothingToSync)
+        #expect(await cloud.stored == nil)
+    }
+
+    @Test func newDeviceTakesTheCloudCopy() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(GlucoBarConfig())
+        let cloud = FakeCloud(CloudConfig(json: try json(theirs), editedAt: .distantPast))
+        #expect(try await ConfigSyncer(fileURL: file, cloud: cloud).sync() == .pulled)
+        #expect(try local() == theirs)
+    }
+
+    @Test func missingLocalFileComesFromTheCloud() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cloud = FakeCloud(CloudConfig(json: try json(mine), editedAt: Date()))
+        #expect(try await ConfigSyncer(fileURL: file, cloud: cloud).sync() == .pulled)
+        #expect(try local() == mine)
+    }
+
+    @Test func enablingWithPreferLocalReplacesTheCloudCopy() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(mine, modified: .distantPast)
+        let cloud = FakeCloud(CloudConfig(json: try json(theirs), editedAt: Date()))
+        let syncer = ConfigSyncer(fileURL: file, cloud: cloud)
+        try syncer.enable(preferLocal: true)
+        #expect(try await syncer.sync() == .pushed)
+        #expect(try await decode(cloud.stored) == mine)
+    }
+
+    @Test func oneSidedChangesFlowBothWays() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(mine)
+        let cloud = FakeCloud()
+        let syncer = ConfigSyncer(fileURL: file, cloud: cloud)
+        try await syncer.sync()
+
+        // Edited here (even if the file's clock is older than the cloud's): goes up.
+        var edited = mine; edited.display.showAge = true
+        try write(edited, modified: .distantPast)
+        #expect(try await syncer.sync() == .pushed)
+
+        // Edited elsewhere: comes down.
+        let other = ConfigSyncer(fileURL: dir.appendingPathComponent("other/config.json"), cloud: cloud)
+        try await other.sync()
+        var remote = edited; remote.debugLogging = true
+        try FileManager.default.createDirectory(at: other.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try json(remote).write(to: other.fileURL)
+        #expect(try await other.sync() == .pushed)
+        #expect(try await syncer.sync() == .pulled)
+        #expect(try local() == remote)
+    }
+
+    @Test func bothChangedTheLaterEditWins() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(mine)
+        let cloud = FakeCloud()
+        let syncer = ConfigSyncer(fileURL: file, cloud: cloud)
+        try await syncer.sync()
+
+        var offline = mine; offline.display.showAge = true
+        try write(offline, modified: Date().addingTimeInterval(60))
+        var remote = mine; remote.debugLogging = true
+        try await cloud.setInterleave(CloudConfig(json: json(remote), editedAt: Date()))
+        // The save meets the other device's change: decided again, and the later local edit wins.
+        #expect(try await syncer.sync() == .pushed)
+        #expect(try await decode(cloud.stored) == offline)
+
+        try await cloud.setInterleave(CloudConfig(json: json(remote), editedAt: Date().addingTimeInterval(120)))
+        var older = offline; older.polling.intervalSeconds = 300
+        try write(older, modified: Date().addingTimeInterval(90))
+        #expect(try await syncer.sync() == .pulled)
+        #expect(try local() == remote)
+    }
+
+    @Test func offlineEditsGoUpWhenTheCloudIsBack() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        struct Offline: ConfigCloud {
+            struct Down: Error {}
+            func fetch() async throws -> CloudConfig? { throw Down() }
+            func save(_: Data, editedAt _: Date, replacing _: CloudConfig?) async throws { throw Down() }
+        }
+        try write(mine)
+        let cloud = FakeCloud()
+        try await ConfigSyncer(fileURL: file, cloud: cloud).sync()
+
+        var edited = mine; edited.display.showAge = true
+        try write(edited)
+        await #expect(throws: Offline.Down.self) { try await ConfigSyncer(fileURL: file, cloud: Offline()).sync() }
+        #expect(try local() == edited) // still readable, nothing lost
+        #expect(try await ConfigSyncer(fileURL: file, cloud: cloud).sync() == .pushed)
+        #expect(try await decode(cloud.stored) == edited)
+    }
+
+    @Test func brokenLocalFileIsNeitherUploadedNorOverwritten() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("{ not json".utf8).write(to: file)
+        let cloud = FakeCloud(CloudConfig(json: try json(theirs), editedAt: Date()))
+        await #expect(throws: (any Error).self) { try await ConfigSyncer(fileURL: file, cloud: cloud).sync() }
+        #expect(try String(contentsOf: file, encoding: .utf8) == "{ not json")
+    }
+
+    @Test func disabledDoesNothing() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try write(mine)
+        let cloud = FakeCloud()
+        let syncer = ConfigSyncer(fileURL: file, cloud: cloud)
+        try syncer.disable()
+        #expect(!syncer.isEnabled)
+        #expect(try await syncer.sync() == .unchanged)
+        #expect(await cloud.stored == nil)
+    }
+
+    @Test func pullKeepsFieldsThisBuildDoesNotKnow() async throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let newer = Data(#"{"version":1,"fromANewerBuild":true}"#.utf8)
+        let cloud = FakeCloud(CloudConfig(json: newer, editedAt: Date()))
+        #expect(try await ConfigSyncer(fileURL: file, cloud: cloud).sync() == .pulled)
+        #expect(try Data(contentsOf: file) == newer)
+    }
+}
+
+@Suite struct LegacySettingsSyncTests {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     var local: URL { dir.appendingPathComponent("mac/.config/glucobar/config.json") }
-    var cloud: URL { dir.appendingPathComponent("container") }
-    var legacy: URL { dir.appendingPathComponent("CloudDocs") }
-
-    private func write(_ config: GlucoBarConfig, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(config).write(to: url)
+    var sync: LegacySettingsSync {
+        LegacySettingsSync(localURL: local, cloudRoot: dir.appendingPathComponent("container"),
+                           legacyRoot: dir.appendingPathComponent("CloudDocs"))
     }
 
-    private func read(_ url: URL) throws -> GlucoBarConfig {
-        try JSONDecoder().decode(GlucoBarConfig.self, from: Data(contentsOf: url))
-    }
-
-    @Test func firstMacMovesItsSettingsToTheCloudAndBack() throws {
-        defer { try? FileManager.default.removeItem(at: dir) }
-        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
-        var mine = GlucoBarConfig(); mine.polling.intervalSeconds = 120
-        try write(mine, to: local)
-        let sync = SettingsSync(localURL: local, cloudRoot: cloud)
-
-        #expect(!sync.cloudCopyExists)
-        try sync.enable(useCloudCopy: false)
-        #expect(sync.isEnabled)
-        #expect(try read(sync.cloudURL) == mine)
-        #expect(try ConfigStore(url: local).loadOrCreate() == mine) // read through the symlink
-
-        try sync.disable()
-        #expect(!sync.isEnabled)
-        #expect(try read(local) == mine) // plain file again
-        #expect(FileManager.default.fileExists(atPath: sync.cloudURL.path)) // other Macs keep theirs
-    }
-
-    @Test func secondMacCanAdoptTheCloudSettings() throws {
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let sync = SettingsSync(localURL: local, cloudRoot: cloud)
-        var shared = GlucoBarConfig(); shared.debugLogging = true
-        try write(shared, to: sync.cloudURL)
-        try write(GlucoBarConfig(), to: local)
-
-        #expect(sync.cloudCopyExists)
-        try sync.enable(useCloudCopy: true)
-        #expect(try ConfigStore(url: local).loadOrCreate() == shared)
-        let backup = local.deletingLastPathComponent().appendingPathComponent("config.before-sync.json")
-        #expect(try read(backup) == GlucoBarConfig())
-    }
-
-    @Test func secondMacCanOverwriteTheCloudSettings() throws {
-        defer { try? FileManager.default.removeItem(at: dir) }
-        let sync = SettingsSync(localURL: local, cloudRoot: cloud)
-        try write(GlucoBarConfig(), to: sync.cloudURL)
-        var mine = GlucoBarConfig(); mine.display.showAge = true
-        try write(mine, to: local)
-
-        try sync.enable(useCloudCopy: false)
-        #expect(try read(sync.cloudURL) == mine)
-    }
-
-    /// A Mac set up by an older build: config.json in iCloud Drive/GlucoBar, symlinked.
-    private func legacySetup(_ config: GlucoBarConfig) throws -> SettingsSync {
-        let sync = SettingsSync(localURL: local, cloudRoot: cloud, legacyRoot: legacy)
-        try write(config, to: sync.legacyURL)
+    private func link(to target: URL, content: GlucoBarConfig?) throws {
+        if let content {
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(content).write(to: target)
+        }
         try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: local, withDestinationURL: sync.legacyURL)
-        return sync
+        try FileManager.default.createSymbolicLink(at: local, withDestinationURL: target)
     }
 
-    @Test func firstMigratedMacCopiesLegacySettingsIntoTheContainer() throws {
+    @Test func containerLinkBecomesAPlainCopy() throws {
         defer { try? FileManager.default.removeItem(at: dir) }
         var mine = GlucoBarConfig(); mine.polling.intervalSeconds = 90
-        let sync = try legacySetup(mine)
-        try FileManager.default.createDirectory(at: cloud, withIntermediateDirectories: true)
-
-        #expect(sync.isLegacyEnabled && !sync.isEnabled)
-        #expect(try sync.migrateFromLegacy())
-        #expect(sync.isEnabled && !sync.isLegacyEnabled)
+        try link(to: sync.cloudURL, content: mine)
+        #expect(sync.isLinked)
+        #expect(try sync.unlink())
+        #expect(!sync.isLinked)
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: local.path)) == nil)
         #expect(try ConfigStore(url: local).loadOrCreate() == mine)
-        // Older Macs still symlinked to the legacy file keep working.
-        #expect(try read(sync.legacyURL) == mine)
-        let note = sync.legacyURL.deletingLastPathComponent().appendingPathComponent("README.txt")
-        #expect(FileManager.default.fileExists(atPath: note.path))
+        #expect(FileManager.default.fileExists(atPath: sync.cloudURL.path)) // other devices keep theirs
     }
 
-    @Test func laterMigratedMacAdoptsTheContainerCopy() throws {
+    @Test func oldestICloudDriveLinkToo() throws {
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sync = try legacySetup(GlucoBarConfig())
-        var shared = GlucoBarConfig(); shared.debugLogging = true
-        try write(shared, to: sync.cloudURL)
-
-        #expect(try sync.migrateFromLegacy())
-        #expect(try ConfigStore(url: local).loadOrCreate() == shared)
+        try link(to: sync.legacyURL, content: GlucoBarConfig())
+        #expect(try sync.unlink())
+        #expect(FileManager.default.fileExists(atPath: local.path))
     }
 
-    @Test func migrationWaitsForTheContainer() throws {
+    @Test func danglingLinkIsRemoved() throws {
+        // iCloud Drive turned off: macOS deleted the container's files.
         defer { try? FileManager.default.removeItem(at: dir) }
-        let sync = try legacySetup(GlucoBarConfig())
-        // No container yet (e.g. an ad-hoc build that can't create it): keep the legacy sync.
-        #expect(try !sync.migrateFromLegacy())
-        #expect(sync.isLegacyEnabled)
+        try link(to: sync.cloudURL, content: nil)
+        #expect(try sync.unlink())
+        #expect(!FileManager.default.fileExists(atPath: local.path))
+        #expect((try? FileManager.default.destinationOfSymbolicLink(atPath: local.path)) == nil)
+    }
+
+    @Test func plainFileIsLeftAlone() throws {
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: local.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(GlucoBarConfig()).write(to: local)
+        #expect(try !sync.unlink())
+        #expect(FileManager.default.fileExists(atPath: local.path))
     }
 }
 

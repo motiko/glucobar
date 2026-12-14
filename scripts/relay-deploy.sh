@@ -4,9 +4,10 @@
 # Usage:   scripts/relay-deploy.sh [host]          default host: peold (an SSH alias)
 #          scripts/relay-deploy.sh [host] status   show whether it runs and its recent log
 #
-# The Relay reads config.json from GlucoBar's iCloud container and its secrets (LibreLinkUp
-# password, relay.token, relay.apnsKey) from iCloud Keychain, so the host must be signed in to
-# the same Apple Account with iCloud Drive and iCloud Keychain on, and stay logged in (a
+# The Relay keeps its own config.json, synced through CloudKit (docs/adr/0006; the first run
+# seeds it from the old iCloud container file), and reads its secrets (LibreLinkUp password,
+# relay.token, relay.apnsKey) from iCloud Keychain, so the host must be signed in to the same
+# Apple Account with iCloud Keychain on, and stay logged in (a
 # LaunchAgent runs in the user's session). Keep it awake: System Settings → Energy → "Prevent
 # automatic sleeping when the display is off", or `sudo pmset -a sleep 0`.
 set -euo pipefail

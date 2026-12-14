@@ -53,13 +53,14 @@ Run with the `-demo` launch argument to see fake Readings without signing in.
 truth; the Settings window edits the same file. Secrets (LibreLinkUp password, bot tokens) live in
 the Keychain and the file refers to them by name.
 
-**Sync between devices:** Settings → General → *Sync settings via iCloud* moves the file to
-GlucoBar's iCloud container (shown as `iCloud Drive/GlucoBar/config.json`) and leaves a symlink at
-the usual path. The iPhone app and the Relay read the same file ([ADR 0004](docs/adr/0004-relay-owns-alert-state-config-in-icloud-container.md)). Set `relay.publicURL` (e.g. a Tailscale Funnel URL) to let the iPhone and Watch reach the Relay without Tailscale ([ADR 0005](docs/adr/0005-relay-public-through-funnel-watch-and-live-activity-by-push.md)).
-Macs that synced through the older `iCloud Drive/GlucoBar` folder move over on their own the first
-time a release with the container runs; the old file stays for Macs on older versions. Passwords
-and tokens sync separately through iCloud Keychain (release builds; turn on iCloud Keychain in
-System Settings → your name → iCloud → Passwords). Ad-hoc local builds can't use iCloud Keychain
-or create the container, so with those sign in once on each Mac. An editor that has config.json
-open follows the symlink, so macOS may ask once whether that editor may access iCloud Drive; allow
-it to keep editing the file there.
+**Sync between devices:** Settings → General → *Sync settings via iCloud* keeps this file in step with
+your other Macs, the iPhone app and the Relay through CloudKit ([ADR 0006](docs/adr/0006-settings-sync-through-cloudkit-local-file-stays.md)).
+It needs only an iCloud account, not iCloud Drive; every device keeps its own plain config.json,
+keeps working while iCloud is unavailable and uploads changes made meanwhile once it's back (the
+later edit wins). The `Config` record type in `Config/CloudKit.ckdb` must be deployed to the
+container's Production schema once. Set `relay.publicURL` (e.g. a Tailscale Funnel URL) to let the iPhone and Watch reach the Relay without Tailscale ([ADR 0005](docs/adr/0005-relay-public-through-funnel-watch-and-live-activity-by-push.md)).
+Macs that synced through a symlink into iCloud Drive (older releases) get a plain copy of the file
+back on their own and keep syncing. Passwords and tokens sync separately through iCloud Keychain
+(release builds; turn on iCloud Keychain in System Settings → your name → iCloud → Passwords), with
+a copy kept in each device's own keychain so turning iCloud Keychain off doesn't sign GlucoBar out.
+Ad-hoc local builds can't use iCloud, so with those sign in once on each Mac.

@@ -6,9 +6,10 @@ import Security
 ///
 /// Builds signed with the GlucoBar provisioning profile (Developer ID releases, and local builds
 /// set up as in Config/Signing.xcconfig) keep secrets in iCloud Keychain, so they reach every Mac
-/// signed in to the same Apple Account. Secrets an older build left in the login keychain move
-/// there the first time they are read. Builds without the profile (ad-hoc) can't use iCloud
-/// Keychain and keep using the login keychain.
+/// signed in to the same Apple Account, and also keep a copy in this device's own keychain: if
+/// iCloud Keychain is turned off (which can remove the synced items from this device), GlucoBar
+/// stays signed in. Builds without the profile (ad-hoc) can't use iCloud Keychain and use only
+/// the local keychain.
 struct KeychainSecretStore: SecretStore {
     var service = "dev.moti.glucobar"
 
@@ -33,20 +34,28 @@ struct KeychainSecretStore: SecretStore {
          kSecAttrSynchronizable as String: true]
     }
 
-    /// The file-based login keychain: not synced.
+    /// This device's own keychain (on macOS the file-based login keychain): not synced.
     private func loginQuery(_ name: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
          kSecAttrService as String: service,
          kSecAttrAccount as String: name]
     }
 
+    /// The synced secret if there is one, else this device's copy. A synced secret (e.g. set on
+    /// another device) is copied locally, so it survives iCloud Keychain going away.
     func secret(named name: String) throws -> String? {
-        guard Self.syncAvailable else { return try read(loginQuery(name)) }
-        if let value = try read(syncedQuery(name)) { return value }
-        guard let legacy = try read(loginQuery(name)) else { return nil }
-        try add(legacy, syncedQuery(name))
-        try delete(loginQuery(name))
-        return legacy
+        let local = try read(loginQuery(name))
+        guard Self.syncAvailable else { return local }
+        let synced: String?
+        do {
+            synced = try read(syncedQuery(name))
+        } catch {
+            if let local { return local } // iCloud Keychain unreadable: fall back
+            throw error
+        }
+        guard let synced else { return local }
+        if synced != local { try? add(synced, loginQuery(name)) }
+        return synced
     }
 
     func setSecret(_ value: String?, named name: String) throws {
@@ -55,7 +64,10 @@ struct KeychainSecretStore: SecretStore {
         }
         try delete(loginQuery(name))
         guard let value else { return }
-        try add(value, Self.syncAvailable ? syncedQuery(name) : loginQuery(name))
+        if Self.syncAvailable {
+            try add(value, syncedQuery(name))
+        }
+        try add(value, loginQuery(name))
     }
 
     private func read(_ query: [String: Any]) throws -> String? {
@@ -75,6 +87,10 @@ struct KeychainSecretStore: SecretStore {
         if q[kSecAttrSynchronizable as String] != nil {
             // Synced items can't be device-only; readable while locked so polling keeps working.
             q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        } else {
+            #if os(iOS) || os(watchOS)
+            q[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #endif
         }
         var status = SecItemAdd(q as CFDictionary, nil)
         if status == errSecDuplicateItem {

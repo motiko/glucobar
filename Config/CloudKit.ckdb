@@ -1,0 +1,23 @@
+DEFINE SCHEMA
+
+    // GlucoBar settings sync (docs/adr/0006), container iCloud.dev.moti.glucobar, private
+    // database, zone "glucobar". The Developer ID Mac app and Relay can only use Production, which
+    // creates no record types by itself: import this into Development (CloudKit Console → the
+    // container → Schema → Import Schema…), then Deploy Schema Changes… to Production.
+    // Production schema can only grow: a field can be added later, never removed.
+
+    // One record, "config": config.json as the device that last changed it wrote it.
+    // json is end-to-end encrypted (it holds the Follower email); editedAt decides conflicts.
+    RECORD TYPE Config (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        json            ENCRYPTED STRING,
+        editedAt        TIMESTAMP,
+        GRANT WRITE TO "_creator",
+        GRANT CREATE TO "_icloud",
+        GRANT READ TO "_world"
+    );

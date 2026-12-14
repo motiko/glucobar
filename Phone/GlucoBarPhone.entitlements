@@ -3,13 +3,17 @@
 <plist version="1.0">
 <dict>
 	<!-- Push Actions from the Relay, the shared iCloud Keychain group (relay.token) and the
-	     iCloud container with config.json (docs/adr/0004). -->
+	     iCloud container, whose CloudKit database syncs the settings (docs/adr/0006). -->
 	<key>aps-environment</key>
 	<string>development</string>
 	<key>keychain-access-groups</key>
 	<array>
 		<string>$(AppIdentifierPrefix)dev.moti.glucobar</string>
 	</array>
+	<!-- Production, like the Developer ID Mac app and Relay, or the phone would use a separate
+	     CloudKit database (a development profile defaults to Development). -->
+	<key>com.apple.developer.icloud-container-environment</key>
+	<string>Production</string>
 	<key>com.apple.developer.icloud-container-identifiers</key>
 	<array>
 		<string>iCloud.dev.moti.glucobar</string>
@@ -17,6 +21,7 @@
 	<key>com.apple.developer.icloud-services</key>
 	<array>
 		<string>CloudDocuments</string>
+		<string>CloudKit</string>
 	</array>
 	<key>com.apple.developer.ubiquity-container-identifiers</key>
 	<array>

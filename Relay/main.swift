@@ -8,7 +8,7 @@ import GlucoBarCore
 //   GlucoBarRelay show-token            print the Relay token, creating it if needed
 
 // Processes started by launchd may not download iCloud files on open (reads fail with
-// EDEADLK); the Relay needs config.json from its iCloud container, so allow it.
+// EDEADLK); the first run seeds config.json from the old iCloud container file, so allow it.
 _ = setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_ON)
 
 let args = Array(CommandLine.arguments.dropFirst())

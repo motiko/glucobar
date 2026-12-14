@@ -1,7 +1,7 @@
 import GlucoBarCore
 import SwiftUI
 
-/// Edits the shared config.json (iCloud container): the same thresholds and Alerts every Mac
+/// Edits the shared config (synced through CloudKit): the same thresholds and Alerts every Mac
 /// and the Relay use. Actions are set up on a Mac.
 struct PhoneSettingsView: View {
     let model: PhoneModel

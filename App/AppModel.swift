@@ -36,21 +36,33 @@ final class AppModel {
     /// After wake, give the Source this long before Signal Loss may fire.
     private let wakeGrace: TimeInterval = 120
 
-    /// config.json lives in iCloud Drive and is shared with the user's other Macs.
+    /// config.json stays a plain local file; with sync on, CloudKit keeps it in step with the
+    /// user's other devices (docs/adr/0006), so iCloud being off never signs GlucoBar out.
     private(set) var syncEnabled = false
-    var settingsSync: SettingsSync { SettingsSync(localURL: configStore.url) }
+    private(set) var syncStatus: SyncStatus = .off
+    private let syncer: ConfigSyncer
+    private var syncTask: Task<Void, Never>?
+    private var syncRequested = false
+    /// How often to look for changes made on other devices.
+    private let syncInterval: TimeInterval = 60
+
+    enum SyncStatus: Equatable {
+        case off
+        case syncing
+        case synced(Date)
+        case failed(String)
+    }
 
     init() {
-        let sync = SettingsSync(localURL: configStore.url)
-        Self.migrateLegacySync(sync)
-        if sync.isEnabled { sync.ensureDownloaded() }
+        syncer = ConfigSyncer(fileURL: configStore.url, cloud: CloudKitConfigCloud())
+        Self.migrateLegacySync(LegacySettingsSync(localURL: configStore.url), syncer: syncer)
         do {
             config = try configStore.loadOrCreate()
         } catch {
             config = GlucoBarConfig()
             status = .error("Config unreadable: \(error.localizedDescription)")
         }
-        syncEnabled = sync.isEnabled
+        syncEnabled = syncer.isEnabled
         hasCredentials = config.libreLinkUp.email != nil
             && (try? secrets.secret(named: config.libreLinkUp.passwordSecret)) != nil
         SoundPerformer.requestAuthorization()
@@ -62,55 +74,95 @@ final class AppModel {
         }
         watchConfig()
         restartPolling()
-        primeICloudContainer()
+        startSyncLoop()
     }
 
-    /// Moves a Mac still syncing through the old iCloud Drive folder to the iCloud container.
-    @discardableResult
-    private static func migrateLegacySync(_ sync: SettingsSync) -> Bool {
-        guard sync.isLegacyEnabled else { return false }
+    /// A Mac set up by a build that synced through an iCloud Drive symlink gets a plain file
+    /// again (the symlink's target vanishes when iCloud Drive is off) and syncs through CloudKit.
+    private static func migrateLegacySync(_ legacy: LegacySettingsSync, syncer: ConfigSyncer) {
         let log = Logger(subsystem: "dev.moti.glucobar", category: "app")
         do {
-            guard try sync.migrateFromLegacy() else { return false }
-            log.notice("Settings sync moved to the iCloud container")
-            return true
+            guard try legacy.unlink() else { return }
+            try syncer.enable(preferLocal: false)
+            log.notice("Settings sync moved from iCloud Drive to CloudKit")
         } catch {
             log.error("Settings sync migration failed: \(error.localizedDescription, privacy: .public)")
-            return false
-        }
-    }
-
-    /// Asks iCloud to set up GlucoBar's container on this Mac (the first call can take a while,
-    /// so off the main thread). A Mac waiting to migrate its legacy sync does so once it exists.
-    private func primeICloudContainer() {
-        Task.detached(priority: .utility) {
-            _ = FileManager.default.url(forUbiquityContainerIdentifier: SettingsSync.containerIdentifier)
-            await MainActor.run { [weak self] in
-                guard let self, Self.migrateLegacySync(self.settingsSync) else { return }
-                self.syncEnabled = self.settingsSync.isEnabled
-                self.watchConfig()
-                self.reloadConfig()
-            }
         }
     }
 
     private func watchConfig() {
-        configWatcher = ConfigWatcher(url: configStore.fileURL) { [weak self] in self?.reloadConfig() }
+        configWatcher = ConfigWatcher(url: configStore.fileURL) { [weak self] in
+            self?.reloadConfig()
+            self?.syncSoon()
+        }
     }
 
-    /// Turns iCloud settings sync on or off. Returns an error message, or nil on success.
-    func setSettingsSync(_ on: Bool, useCloudCopy: Bool = false) -> String? {
+    // MARK: Settings sync
+
+    private func startSyncLoop() {
+        syncTask?.cancel()
+        syncTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.syncNow()
+                try? await Task.sleep(for: .seconds(self?.syncInterval ?? 60))
+            }
+        }
+    }
+
+    /// Syncs after a local change (Settings, a hand edit, or a pull rewriting the file).
+    private func syncSoon() {
+        guard syncEnabled else { return }
+        Task { await syncNow() }
+    }
+
+    private var isSyncing = false
+
+    private func syncNow() async {
+        guard syncEnabled else { syncStatus = .off; return }
+        guard !isSyncing else { syncRequested = true; return }
+        isSyncing = true
+        defer { isSyncing = false }
+        repeat {
+            syncRequested = false
+            if case .synced = syncStatus {} else { syncStatus = .syncing }
+            do {
+                let outcome = try await syncer.sync()
+                syncStatus = .synced(Date())
+                switch outcome {
+                case .pushed: log.notice("Settings uploaded to iCloud")
+                case .pulled:
+                    log.notice("Settings updated from iCloud")
+                    reloadConfig()
+                case .unchanged, .nothingToSync: break
+                }
+            } catch {
+                let reason = CloudKitConfigCloud.describe(error)
+                if syncStatus != .failed(reason) {
+                    log.error("Settings sync failed: \(String(describing: error), privacy: .public)")
+                }
+                syncStatus = .failed(reason)
+            }
+        } while syncRequested && syncEnabled
+    }
+
+    /// Whether iCloud holds settings that differ from this Mac's (to ask which to keep).
+    func cloudSettingsDiffer() async -> Bool {
+        guard let remote = try? await syncer.cloud.fetch(),
+              let theirs = try? JSONDecoder().decode(GlucoBarConfig.self, from: remote.json) else { return false }
+        return theirs != config
+    }
+
+    /// Turns settings sync on or off. Returns an error message, or nil on success.
+    func setSettingsSync(_ on: Bool, preferLocal: Bool = true) -> String? {
         saveConfig()
         do {
-            if on { try settingsSync.enable(useCloudCopy: useCloudCopy) } else { try settingsSync.disable() }
+            if on { try syncer.enable(preferLocal: preferLocal) } else { try syncer.disable() }
         } catch {
-            syncEnabled = settingsSync.isEnabled
             return error.localizedDescription
         }
-        syncEnabled = settingsSync.isEnabled
+        syncEnabled = syncer.isEnabled
         log.notice("Settings sync \(self.syncEnabled ? "on" : "off", privacy: .public)")
-        watchConfig()
-        reloadConfig()
+        if syncEnabled { Task { await syncNow() } } else { syncStatus = .off }
         return nil
     }
 
@@ -217,6 +269,7 @@ final class AppModel {
     private func didWake() {
         tracker.suppress(.signalLoss, until: Date().addingTimeInterval(wakeGrace))
         restartPolling()
+        syncSoon()
     }
 
     // MARK: Alerts

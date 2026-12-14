@@ -16,6 +16,9 @@ actor RelayService {
 
     private var config = GlucoBarConfig()
     private var configStamp: Date?
+    /// Keeps the Relay's own config.json in step with CloudKit (docs/adr/0006).
+    private let syncer = ConfigSyncer(fileURL: RelayService.configURL, cloud: CloudKitConfigCloud())
+    private var lastSyncError: String?
     private var source: (any GlucoseSource)?
     private var sourceKey: String?
     private var tracker = AlertTracker()
@@ -43,6 +46,11 @@ actor RelayService {
     private static var storeURL: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("GlucoBarRelay/relay.json")
+    }
+
+    /// The Relay's copy of the shared config, synced through CloudKit.
+    private static var configURL: URL {
+        storeURL.deletingLastPathComponent().appendingPathComponent("config.json")
     }
 
     /// What survives a restart: registered Devices and the Reading history.
@@ -75,10 +83,9 @@ actor RelayService {
 
     func start() async {
         log.notice("Relay starting")
-        // Sets up the iCloud container on this Mac (can take a while the first time).
-        containerURL = FileManager.default.url(forUbiquityContainerIdentifier: SettingsSync.containerIdentifier)
-        log.notice("iCloud container: \(self.containerURL?.path ?? "unavailable", privacy: .public)")
+        seedConfigFromContainer()
         loadStore()
+        await syncConfig()
         tracker.suppress(.signalLoss, until: Date().addingTimeInterval(startGrace))
         reloadConfigIfChanged()
         startServer()
@@ -104,21 +111,45 @@ actor RelayService {
         }
     }
 
-    /// The iCloud container as the system reports it; falls back to the usual path.
-    private var containerURL: URL?
-
-    private var configURL: URL {
-        (containerURL ?? SettingsSync.container).appendingPathComponent("Documents/config.json")
+    /// A Relay that read config.json from the iCloud container (before CloudKit) starts its own
+    /// copy from that file, then uploads it if CloudKit has none yet.
+    private func seedConfigFromContainer() {
+        guard !FileManager.default.fileExists(atPath: Self.configURL.path) else { return }
+        let container = FileManager.default.url(forUbiquityContainerIdentifier: LegacySettingsSync.containerIdentifier)
+        let legacy = LegacySettingsSync(localURL: Self.configURL, cloudRoot: container ?? LegacySettingsSync.container)
+        guard let data = legacy.containerCopy() else { return }
+        do {
+            try FileManager.default.createDirectory(at: Self.configURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: Self.configURL, options: .atomic)
+            log.notice("Config seeded from the iCloud container")
+        } catch {
+            log.error("Could not seed config.json: \(String(describing: error), privacy: .public)")
+        }
     }
 
-    /// Re-reads config.json when it changed (it is edited on any Device and synced by iCloud).
+    private func syncConfig() async {
+        do {
+            let outcome = try await syncer.sync()
+            if outcome == .pushed || outcome == .pulled {
+                log.notice("Config \(outcome == .pushed ? "uploaded to" : "updated from", privacy: .public) iCloud")
+            }
+            lastSyncError = nil
+        } catch {
+            let reason = CloudKitConfigCloud.describe(error)
+            if reason != lastSyncError {
+                log.error("Config sync failed (using the local copy): \(String(describing: error), privacy: .public)")
+            }
+            lastSyncError = reason
+        }
+    }
+
+    /// Re-reads config.json when it changed (it is edited on any Device and synced through CloudKit).
     private func reloadConfigIfChanged() {
-        let url = configURL
+        let url = Self.configURL
         let stamp: Date?
         do {
             stamp = try FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate] as? Date
         } catch {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
             log.error("config.json not available at \(url.path, privacy: .public): \(String(describing: error), privacy: .public)")
             return
         }
@@ -165,6 +196,7 @@ actor RelayService {
     // MARK: Polling and Alerts
 
     private func pollOnce() async -> TimeInterval {
+        await syncConfig()
         reloadConfigIfChanged()
         let interval = config.polling.interval
         var delay = interval

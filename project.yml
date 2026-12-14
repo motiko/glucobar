@@ -61,6 +61,7 @@ targets:
           - "*.plist"
           - "*.entitlements"
       - path: App/Services/KeychainSecretStore.swift
+      - path: App/Services/CloudKitConfigCloud.swift
     dependencies:
       - package: GlucoBarCore
     configFiles:
@@ -92,6 +93,7 @@ targets:
           - "*.plist"
           - "*.entitlements"
       - path: App/Services/KeychainSecretStore.swift
+      - path: App/Services/CloudKitConfigCloud.swift
       - path: Watch/WatchMessage.swift
       - path: App/AppIcon.icon
         type: file

@@ -32,8 +32,8 @@ window or phone alarm. It reads the LibreLinkUp follower service, so it needs no
   and permission prompts.
 - Installed with Homebrew (`brew install motiko/tap/glucobar`), released as a notarized Developer
   ID app; distributed from GitHub (`motiko/glucobar`).
-- Config is a human-editable JSON file (`~/.config/glucobar/config.json`), optionally synced via
-  iCloud Drive; secrets live in (iCloud) Keychain.
+- Config is a human-editable JSON file (`~/.config/glucobar/config.json`), optionally synced through
+  CloudKit (each device keeps its own copy); secrets live in (iCloud) Keychain.
 - Used during focused desk work, at any hour, in light or dark mode.
 
 ## Capabilities and Constraints
